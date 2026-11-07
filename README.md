@@ -27,7 +27,6 @@ A professional, feature-rich email template editor for Magento 2 that replaces t
 
 - Magento 2.4.6+
 - PHP 8.1+
-- `hryvinskyi/magento2-base`
 - `hryvinskyi/magento2-configuration-fields`
 
 ## Installation
