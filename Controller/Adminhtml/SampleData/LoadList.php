@@ -11,6 +11,8 @@ namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\SampleData;
 
 use Hryvinskyi\EmailTemplateEditor\Api\SampleDataProviderPoolInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateProviderMappingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpGetActionInterface;
@@ -19,6 +21,8 @@ use Magento\Framework\Controller\Result\JsonFactory;
 
 class LoadList extends Action implements HttpGetActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
@@ -41,12 +45,14 @@ class LoadList extends Action implements HttpGetActionInterface
      * @param JsonFactory $resultJsonFactory
      * @param SampleDataProviderPoolInterface $providerPool
      * @param TemplateProviderMappingInterface $templateProviderMapping
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
         private readonly SampleDataProviderPoolInterface $providerPool,
-        private readonly TemplateProviderMappingInterface $templateProviderMapping
+        private readonly TemplateProviderMappingInterface $templateProviderMapping,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -61,7 +67,7 @@ class LoadList extends Action implements HttpGetActionInterface
         $resultJson = $this->resultJsonFactory->create();
 
         try {
-            $templateIdentifier = (string)$this->getRequest()->getParam('template_identifier', '');
+            $templateIdentifier = $this->stringParam('template_identifier');
             $providers = [];
 
             $availableProviders = $templateIdentifier !== ''
@@ -91,7 +97,10 @@ class LoadList extends Action implements HttpGetActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The sample data sources could not be loaded. See the log for details.')
+                ),
             ]);
         }
     }

@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Model\SampleData\MockVariableBuilder;
 
+use Hryvinskyi\EmailTemplateEditor\Api\EmailStoreResolverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\MockVariableBuilderInterface;
 use Magento\Framework\DataObject;
 use Magento\Store\Api\Data\StoreInterface;
@@ -18,9 +19,11 @@ class AdminMockBuilder implements MockVariableBuilderInterface
 {
     /**
      * @param StoreManagerInterface $storeManager
+     * @param EmailStoreResolverInterface $emailStoreResolver
      */
     public function __construct(
-        private readonly StoreManagerInterface $storeManager
+        private readonly StoreManagerInterface $storeManager,
+        private readonly EmailStoreResolverInterface $emailStoreResolver
     ) {
     }
 
@@ -29,7 +32,9 @@ class AdminMockBuilder implements MockVariableBuilderInterface
      */
     public function build(string $templateIdentifier, int $storeId): array
     {
-        $store = $this->storeManager->getStore($storeId);
+        // The sample names the store the email is rendered and sent as; for All Store Views that
+        // is the default store view, never the admin store.
+        $store = $this->storeManager->getStore($this->emailStoreResolver->resolve($storeId));
 
         if (str_starts_with($templateIdentifier, 'admin_emails')
             || str_starts_with($templateIdentifier, 'admin_adobe_ims_email')
@@ -47,6 +52,8 @@ class AdminMockBuilder implements MockVariableBuilderInterface
     }
 
     /**
+     * The variables of an email sent to an administrator
+     *
      * @param StoreInterface $store
      * @return array<string, mixed>
      */
@@ -66,6 +73,8 @@ class AdminMockBuilder implements MockVariableBuilderInterface
     }
 
     /**
+     * The variables of an email header or footer
+     *
      * @param StoreInterface $store
      * @return array<string, mixed>
      */

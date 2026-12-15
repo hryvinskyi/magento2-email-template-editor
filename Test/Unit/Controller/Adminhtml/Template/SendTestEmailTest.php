@@ -9,105 +9,87 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\CustomVariableMergerInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\SampleDataProviderInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\SampleDataProviderPoolInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateRendererInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\TestEmailSenderInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template\SendTestEmail;
-use Magento\Backend\App\Action\Context;
-use Magento\Framework\App\Config\ScopeConfigInterface;
-use Magento\Framework\App\RequestInterface;
-use Magento\Framework\Controller\Result\Json;
-use Magento\Framework\Controller\Result\JsonFactory;
-use Magento\Framework\Mail\Template\TransportBuilder;
-use Magento\Framework\Mail\TransportInterface;
-use Magento\Store\Api\Data\StoreInterface;
-use Magento\Store\Model\StoreManagerInterface;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\AnswersFailedWrites;
 use PHPUnit\Framework\TestCase;
-use Psr\Log\LoggerInterface;
 
 /**
- * The test email is rendered the way the preview is: same theme, same sample data placeholders.
+ * The test email endpoint hands the editor's buffers to the sender and reports how it went
  */
 class SendTestEmailTest extends TestCase
 {
-    /**
-     * Arguments the renderer was called with
-     *
-     * @var array<int|string, mixed>
-     */
-    private array $rendered = [];
+    use AnswersFailedWrites;
 
     /**
-     * The theme the editor shows and the mock-data placeholders reach the render
+     * Everything the editor sends reaches the sender, and the administrator is told where it went
      *
      * @return void
      */
-    public function testTheEditorsThemeAndMockDataReachTheRender(): void
+    public function testTheEditorsBuffersAreSentToTheAddressGiven(): void
     {
-        $request = $this->createMock(RequestInterface::class);
-        $request->method('getParam')->willReturnCallback(
-            static fn (string $key, mixed $default = null): mixed => [
-                'recipient_email' => 'qa@example.com',
-                'template_content' => '<p>x</p>',
-                'template_identifier' => 'design_email_footer_template',
-                'store_id' => '4',
-                'theme_css' => '@theme { --color-primary: #131ccf; }',
-                'provider_code' => 'mock',
-            ][$key] ?? $default
-        );
-        $context = $this->createMock(Context::class);
-        $context->method('getRequest')->willReturn($request);
-
-        $json = $this->createMock(Json::class);
-        $json->method('setData')->willReturnSelf();
-        $jsonFactory = $this->createMock(JsonFactory::class);
-        $jsonFactory->method('create')->willReturn($json);
-
-        $renderer = $this->createMock(TemplateRendererInterface::class);
-        $renderer->method('render')->willReturnCallback(
-            function (mixed ...$arguments): string {
-                $this->rendered = $arguments;
-
-                return '<p>x</p>';
-            }
+        $sender = $this->createMock(TestEmailSenderInterface::class);
+        $sender->expects(self::once())->method('send')->with(
+            'qa@example.com',
+            'design_email_footer_template',
+            4,
+            '<p>x</p>',
+            'Hi {{var name}}',
+            ['provider_code' => 'specific_order', 'entity_id' => '100', 'custom_variables' => '{"a":1}'],
+            ['custom_css' => 'p{}', 'tailwind_css' => '.x{}', 'theme_css' => '@theme {}']
         );
 
-        $provider = $this->createMock(SampleDataProviderInterface::class);
-        $provider->method('getVariables')->willReturn([]);
-        $providers = $this->createMock(SampleDataProviderPoolInterface::class);
-        $providers->method('getProvider')->willReturn($provider);
-        $merger = $this->createMock(CustomVariableMergerInterface::class);
-        $merger->method('merge')->willReturnArgument(0);
+        $this->send($sender, [
+            'recipient_email' => ' qa@example.com ',
+            'template_identifier' => 'design_email_footer_template',
+            'store_id' => '4',
+            'template_content' => '<p>x</p>',
+            'template_subject' => 'Hi {{var name}}',
+            'provider_code' => 'specific_order',
+            'entity_id' => '100',
+            'custom_variables' => '{"a":1}',
+            'custom_css' => 'p{}',
+            'tailwind_css' => '.x{}',
+            'theme_css' => '@theme {}',
+        ]);
 
-        $transportBuilder = $this->createMock(TransportBuilder::class);
-        $steps = ['setTemplateIdentifier', 'setTemplateOptions', 'setTemplateVars', 'setFromByScope', 'addTo'];
-        foreach ($steps as $step) {
-            $transportBuilder->method($step)->willReturnSelf();
-        }
-        $transportBuilder->method('getTransport')->willReturn($this->createMock(TransportInterface::class));
+        self::assertSame(['success' => true, 'message' => 'Test email sent to qa@example.com'], $this->answer);
+    }
 
-        $store = $this->createMock(StoreInterface::class);
-        $store->method('getId')->willReturn(1);
-        $storeManager = $this->createMock(StoreManagerInterface::class);
-        $storeManager->method('getDefaultStoreView')->willReturn($store);
+    /**
+     * An unexpected failure is answered with what did not happen, not with its own text
+     *
+     * @return void
+     */
+    public function testAnUnexpectedFailureIsAnsweredWithoutItsOwnText(): void
+    {
+        $sender = $this->createMock(TestEmailSenderInterface::class);
+        $sender->method('send')->willThrowException(
+            new \RuntimeException('SQLSTATE[42S02]: Base table or view not found: sales_order')
+        );
 
-        $scopeConfig = $this->createMock(ScopeConfigInterface::class);
-        $scopeConfig->method('getValue')->willReturn('store@example.com');
+        $this->send($sender, ['recipient_email' => 'qa@example.com', 'template_content' => '<p>x</p>']);
 
+        self::assertSame(
+            ['success' => false, 'message' => 'The test email could not be sent. See the log for details.'],
+            $this->answer
+        );
+    }
+
+    /**
+     * Run the endpoint over the given request
+     *
+     * @param TestEmailSenderInterface $sender
+     * @param array<string, mixed> $params
+     * @return void
+     */
+    private function send(TestEmailSenderInterface $sender, array $params): void
+    {
         (new SendTestEmail(
-            $context,
-            $jsonFactory,
-            $renderer,
-            $providers,
-            $merger,
-            $transportBuilder,
-            $storeManager,
-            $scopeConfig,
-            $this->createMock(LoggerInterface::class)
+            $this->contextWith($params),
+            $this->answeringJson(),
+            $sender,
+            $this->wording()
         ))->execute();
-
-        self::assertTrue($this->rendered[6] ?? null, 'Mock data shows layout blocks as placeholders.');
-        self::assertSame('@theme { --color-primary: #131ccf; }', $this->rendered[7] ?? null);
     }
 }

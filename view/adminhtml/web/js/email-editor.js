@@ -450,10 +450,7 @@ define([
                 self.schedulePanel = schedule;
 
                 schedule.on('scheduleChange', function (data) {
-                    self._editScheduleEntityId = self._currentEntityId || null;
-                    self.editScheduleFrom(data.active_from || '');
-                    self.editScheduleTo(data.active_to || '');
-                    self.applyEditSchedule();
+                    self.changePanelSchedule(data);
                 });
             });
 
@@ -2742,6 +2739,42 @@ define([
         },
 
         /**
+         * Store the dates the schedule panel was given, on the row whose dates it shows
+         *
+         * With no such row nothing is sent, and the administrator is told why. While another
+         * template opens, or after it failed to, the row known is the one of the template opened
+         * before, so nothing is sent then either.
+         *
+         * @param {{active_from: string, active_to: string}} data
+         */
+        changePanelSchedule: function (data) {
+            var panel = this._getPanelState().snapshot(),
+                entityId = this._scheduleEntityId(),
+                reason = null;
+
+            if (panel.loading) {
+                reason = $t('The template is still opening. Change its dates once it has opened.');
+            } else if (!panel.ready) {
+                reason = $t('The template did not open, so its dates cannot be changed. Open it again first.');
+            } else if (entityId === null) {
+                reason = this.viewingDefault()
+                    ? $t('The default template has no publication dates. Open the template\'s draft or published version to change them.')
+                    : $t('This template has no published version, so it has no publication dates to change. Publish it first.');
+            }
+
+            if (reason !== null) {
+                uiAlert({title: $t('Dates Not Changed'), content: reason});
+
+                return;
+            }
+
+            this._editScheduleEntityId = entityId;
+            this.editScheduleFrom(data.active_from || '');
+            this.editScheduleTo(data.active_to || '');
+            this.applyEditSchedule();
+        },
+
+        /**
          * Apply the schedule from the edit schedule modal and save via AJAX.
          */
         applyEditSchedule: function () {
@@ -2789,9 +2822,9 @@ define([
                         self.templateSidebar.refresh();
                     }
 
-                    // Over a draft the notice and the panel describe the published version, so its
-                    // new dates apply as much as those of the row on screen do.
-                    if (self._describesRowOnScreen(self._editScheduleEntityId)) {
+                    // The panel and the notice take the new dates only when they show the row that
+                    // was changed; a change made from the sidebar to another row leaves them alone.
+                    if (self._describesScheduledRow(self._editScheduleEntityId)) {
                         self.publicationWindow(res.window || null);
                         self.publicationActiveTo(res.active_to || '');
                         self._setScheduleDates(
@@ -3106,22 +3139,35 @@ define([
         },
 
         /**
-         * Whether the schedule panel and the notice describe the given row
+         * The row whose publication dates the schedule panel and the notice describe
          *
-         * They describe the row on screen, and over a draft the published version as well. The
-         * default template describes no publication, so in its view they describe nothing.
+         * A published version on screen describes its own dates; any other row describes those of
+         * the template's published version, the way the server chooses the dates it loads. The
+         * default template describes no publication, and neither does a template never published.
+         * Until a template has opened, the ids known are those of the one opened before, so none.
+         *
+         * @return {number|string|null}
+         */
+        _scheduleEntityId: function () {
+            if (this.viewingDefault() || !this._getPanelState().snapshot().ready) {
+                return null;
+            }
+
+            return (this.currentTemplateStatus() === 'published'
+                ? this._currentEntityId
+                : this._publishedEntityId) || null;
+        },
+
+        /**
+         * Whether the schedule panel and the notice describe the given row
          *
          * @param {number|string|null} entityId
          * @return {boolean}
          */
-        _describesRowOnScreen: function (entityId) {
-            if (this.viewingDefault()) {
-                return false;
-            }
+        _describesScheduledRow: function (entityId) {
+            var described = this._scheduleEntityId();
 
-            return [this._currentEntityId, this._publishedEntityId].some(function (shown) {
-                return !!shown && String(shown) === String(entityId);
-            });
+            return described !== null && String(described) === String(entityId);
         },
 
         /**

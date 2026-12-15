@@ -9,21 +9,24 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\CustomVariableMergerInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\SampleDataProviderInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\SampleDataProviderPoolInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateRendererInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\EditorContentRendererInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template\Preview;
+use Hryvinskyi\EmailTemplateEditor\Exception\RenderingFailedException;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\RequestInterface;
+use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Controller\Result\Raw;
 use Magento\Framework\Controller\Result\RawFactory;
 use Magento\Framework\Escaper;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 
 /**
- * The preview opened in a tab of its own is a page nothing in a template can act from.
+ * The preview renders what the editor sent, and the preview opened in a tab of its own is a page
+ * nothing in a template can act from.
  */
 class PreviewTest extends TestCase
 {
@@ -40,6 +43,77 @@ class PreviewTest extends TestCase
      * @var array<string, mixed>
      */
     private array $params = ['raw' => '1', 'template_content' => '<p>x</p>', 'store_id' => '1'];
+
+    /**
+     * What rendering the email fails with, when it fails
+     *
+     * @var \Exception|null
+     */
+    private ?\Exception $renderingFailure = null;
+
+    /**
+     * Arguments the email was rendered with
+     *
+     * @var array<int|string, mixed>
+     */
+    private array $rendered = [];
+
+    /**
+     * The page the raw result was given
+     *
+     * @var string|null
+     */
+    private ?string $contents = null;
+
+    /**
+     * What the JSON result was given
+     *
+     * @var mixed
+     */
+    private mixed $answer = null;
+
+    /**
+     * The editor's content, sample data and stylesheets are rendered, and the email is the answer
+     *
+     * @return void
+     */
+    public function testTheContentTheEditorSentIsRendered(): void
+    {
+        $this->params = [
+            'template_content' => '<p>{{var customer_name}}</p>',
+            'template_identifier' => 'sales_email_order_template',
+            'store_id' => '3',
+            'provider_code' => 'order',
+            'entity_id' => '000000012',
+            'custom_variables' => '{"customer_name":"Ann"}',
+            'custom_css' => 'p { margin: 0; }',
+            'tailwind_css' => '.p-4 { padding: 1rem; }',
+            'theme_css' => '@theme { --color-primary: #131ccf; }',
+        ];
+
+        $this->controller()->execute();
+
+        self::assertSame(
+            [
+                'sales_email_order_template',
+                3,
+                '<p>{{var customer_name}}</p>',
+                '',
+                [
+                    'provider_code' => 'order',
+                    'entity_id' => '000000012',
+                    'custom_variables' => '{"customer_name":"Ann"}',
+                ],
+                [
+                    'custom_css' => 'p { margin: 0; }',
+                    'tailwind_css' => '.p-4 { padding: 1rem; }',
+                    'theme_css' => '@theme { --color-primary: #131ccf; }',
+                ],
+            ],
+            $this->rendered
+        );
+        self::assertSame(['success' => true, 'html' => '<p>Ann</p>'], $this->answer);
+    }
 
     /**
      * The rendered email is served sandboxed, with its type stated and not sniffed
@@ -70,6 +144,51 @@ class PreviewTest extends TestCase
     }
 
     /**
+     * @return array<string, array{0: \Exception, 1: string}>
+     */
+    public static function failures(): array
+    {
+        return [
+            'a failure around the render, whose text is the server\'s' => [
+                new \RuntimeException('SQLSTATE[42S02]: Base table or view not found'),
+                'The preview could not be rendered. See the log for details.',
+            ],
+            'an email that could not be rendered' => [
+                new RenderingFailedException(__('This email could not be rendered. See the log for details.')),
+                'This email could not be rendered. See the log for details.',
+            ],
+        ];
+    }
+
+    /**
+     * A failure is reported in a general sentence, on the page and in the editor, never as the email
+     *
+     * The template's own errors never arrive here: Magento's template filter writes them inside the
+     * rendered email. What does is a failure around the render, and its text is not for the
+     * administrator.
+     *
+     * @param \Exception $failure
+     * @param string $told
+     * @return void
+     */
+    #[DataProvider('failures')]
+    public function testAFailureIsReportedInAGeneralSentence(\Exception $failure, string $told): void
+    {
+        $this->renderingFailure = $failure;
+
+        $this->controller()->execute();
+        self::assertSame(
+            '<p style="color:#eb5202;padding:20px;">Error: ' . $told . '</p>',
+            $this->contents,
+            'the preview opened in a tab of its own'
+        );
+
+        $this->params['raw'] = '';
+        $this->controller()->execute();
+        self::assertSame(['success' => false, 'message' => $told], $this->answer, 'the preview inside the editor');
+    }
+
+    /**
      * Build the controller over doubles recording the raw result's headers
      *
      * @return Preview
@@ -92,30 +211,49 @@ class PreviewTest extends TestCase
                 return $raw;
             }
         );
-        $raw->method('setContents')->willReturnSelf();
+        $raw->method('setContents')->willReturnCallback(
+            function (string $contents) use ($raw): Raw {
+                $this->contents = $contents;
+
+                return $raw;
+            }
+        );
 
         $rawFactory = $this->createMock(RawFactory::class);
         $rawFactory->method('create')->willReturn($raw);
 
-        $renderer = $this->createMock(TemplateRendererInterface::class);
-        $renderer->method('render')->willReturn('<html><body><script>alert(1)</script></body></html>');
+        $renderer = $this->createMock(EditorContentRendererInterface::class);
+        if ($this->renderingFailure !== null) {
+            $renderer->method('render')->willThrowException($this->renderingFailure);
+        } else {
+            $renderer->method('render')->willReturnCallback(
+                /** @return array{body: string, subject: string} */
+                function (mixed ...$arguments): array {
+                    $this->rendered = $arguments;
 
-        $provider = $this->createMock(SampleDataProviderInterface::class);
-        $provider->method('getVariables')->willReturn([]);
-        $providers = $this->createMock(SampleDataProviderPoolInterface::class);
-        $providers->method('getProvider')->willReturn($provider);
+                    return ['body' => '<p>Ann</p>', 'subject' => ''];
+                }
+            );
+        }
 
-        $merger = $this->createMock(CustomVariableMergerInterface::class);
-        $merger->method('merge')->willReturnArgument(0);
+        $json = $this->createMock(Json::class);
+        $json->method('setData')->willReturnCallback(
+            function (mixed $data) use ($json): Json {
+                $this->answer = $data;
+
+                return $json;
+            }
+        );
+        $jsonFactory = $this->createMock(JsonFactory::class);
+        $jsonFactory->method('create')->willReturn($json);
 
         return new Preview(
             $context,
-            $this->createMock(JsonFactory::class),
+            $jsonFactory,
             $rawFactory,
             $renderer,
-            $providers,
-            $merger,
-            new Escaper()
+            new Escaper(),
+            new FailureWording($this->createMock(LoggerInterface::class))
         );
     }
 }

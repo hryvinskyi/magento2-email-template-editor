@@ -11,9 +11,11 @@ namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model;
 
 use Hryvinskyi\EmailTemplateEditor\Api\ConfiguredTemplateResolverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\EditorContextFlagInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\EmailStoreResolverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateAreaResolverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\UtilityCssGeneratorInterface;
+use Hryvinskyi\EmailTemplateEditor\Exception\RenderingFailedException;
 use Hryvinskyi\EmailTemplateEditor\Model\Css\EmailStylesheetCollector;
 use Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewPlaceholder;
 use Hryvinskyi\EmailTemplateEditor\Model\Preview\SurroundingTemplatesFrame;
@@ -25,7 +27,7 @@ use Magento\Email\Model\TemplateFactory;
 use Magento\Framework\App\State;
 use Magento\Framework\Escaper;
 use Magento\Store\Model\App\Emulation;
-use Magento\Store\Model\StoreManagerInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -71,6 +73,22 @@ class TemplateRendererTest extends TestCase
     private EmailStylesheetCollector $stylesheets;
 
     /**
+     * The store emulation every render starts
+     *
+     * @var MockObject
+     * @phpstan-var Emulation&MockObject
+     */
+    private MockObject $emulation;
+
+    /**
+     * The log a failed render is written to
+     *
+     * @var MockObject
+     * @phpstan-var LoggerInterface&MockObject
+     */
+    private MockObject $logger;
+
+    /**
      * Build the renderer with the real preview framing and doubles for Magento's machinery
      *
      * @return void
@@ -110,6 +128,11 @@ class TemplateRendererTest extends TestCase
         $areaResolver->method('resolve')->willReturn('frontend');
 
         $placeholder = new PreviewPlaceholder(new Escaper());
+        $this->emulation = $this->createMock(Emulation::class);
+        $this->logger = $this->createMock(LoggerInterface::class);
+
+        $stores = $this->createMock(EmailStoreResolverInterface::class);
+        $stores->method('resolve')->willReturnCallback(static fn (int $storeId): int => $storeId === 0 ? 4 : $storeId);
 
         $this->renderer = new TemplateRenderer(
             $areaResolver,
@@ -117,10 +140,10 @@ class TemplateRendererTest extends TestCase
             $generator,
             $this->createMock(ThemeRepositoryInterface::class),
             $appState,
-            $this->createMock(Emulation::class),
+            $this->emulation,
             $templateFactory,
-            $this->createMock(StoreManagerInterface::class),
-            $this->createMock(LoggerInterface::class),
+            $stores,
+            $this->logger,
             $this->createMock(EditorContextFlagInterface::class),
             new TemplatePreviewFramer($configuredTemplates, [
                 'design/email/header_template' => new SurroundingTemplatesFrame(
@@ -129,9 +152,63 @@ class TemplateRendererTest extends TestCase
                     'design/email/footer_template'
                 ),
             ]),
-            $placeholder,
-            new Escaper()
+            $placeholder
         );
+    }
+
+    /**
+     * @return array<string, array{0: callable(TemplateRenderer): string}>
+     */
+    public static function renders(): array
+    {
+        return [
+            'the email' => [static fn (TemplateRenderer $renderer): string => $renderer->render('<p>Hi</p>', [], 0)],
+            'its subject' => [
+                static fn (TemplateRenderer $renderer): string => $renderer->renderPlain('Hi {{var name}}', [], 0),
+            ],
+        ];
+    }
+
+    /**
+     * A failure around the template's own processing is logged, and reported as a failed render
+     *
+     * The template's own errors do not arrive here: Magento's template filter catches them and
+     * writes them into the rendered text, which is returned as it is. What does arrive is a failure
+     * of the shop underneath, whose text names its database, files and classes. It must not come
+     * back as if it were the email or its subject, or a caller would show or send it as one.
+     *
+     * @param callable(TemplateRenderer): string $render
+     * @return void
+     */
+    #[DataProvider('renders')]
+    public function testAFailureAroundTheTemplateIsLoggedAndReportedAsAFailedRender(callable $render): void
+    {
+        $failure = new \RuntimeException(
+            'SQLSTATE[HY000] [2002] No such file or directory: /var/run/mysqld/mysqld.sock'
+        );
+        $this->emulation->method('startEnvironmentEmulation')->willThrowException($failure);
+        $this->logger->expects(self::once())->method('error')
+            ->with(self::stringContains('mysqld.sock'), ['exception' => $failure]);
+
+        $this->expectException(RenderingFailedException::class);
+        $this->expectExceptionMessage('This email could not be rendered. See the log for details.');
+
+        $render($this->renderer);
+    }
+
+    /**
+     * An email for All Store Views is rendered, body and subject, as the store it is sent as
+     *
+     * @param callable(TemplateRenderer): string $render
+     * @return void
+     */
+    #[DataProvider('renders')]
+    public function testAnEmailForAllStoreViewsIsRenderedAsTheStoreItIsSentAs(callable $render): void
+    {
+        $this->emulation->expects(self::once())->method('startEnvironmentEmulation')
+            ->with(4, 'frontend', true);
+
+        $render($this->renderer);
     }
 
     /**

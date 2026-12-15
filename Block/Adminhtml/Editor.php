@@ -70,7 +70,6 @@ class Editor extends Template
                 'loadDrafts' => $this->getUrl('emaileditor/template/loadDrafts'),
                 'duplicateDraft' => $this->getUrl('emaileditor/template/duplicateDraft'),
                 'renameDraft' => $this->getUrl('emaileditor/template/renameDraft'),
-                'checkScheduleConflict' => $this->getUrl('emaileditor/template/checkScheduleConflict'),
                 'updateSchedule' => $this->getUrl('emaileditor/template/updateSchedule'),
                 'sendTestEmail' => $this->getUrl('emaileditor/template/sendTestEmail'),
                 'toggleActive' => $this->getUrl('emaileditor/template/toggleActive'),

@@ -14,6 +14,7 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\ThemeInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateRendererInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateVersionRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Version\Preview;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\RequestInterface;
@@ -21,6 +22,7 @@ use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Exception\NoSuchEntityException;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 
 /**
  * A version is previewed with the theme it was saved with, as it was sent.
@@ -115,6 +117,13 @@ class PreviewTest extends TestCase
             }
         );
 
-        return new Preview($context, $jsonFactory, $renderer, $versions, $themes);
+        return new Preview(
+            $context,
+            $jsonFactory,
+            $renderer,
+            $versions,
+            $themes,
+            new FailureWording($this->createMock(LoggerInterface::class))
+        );
     }
 }

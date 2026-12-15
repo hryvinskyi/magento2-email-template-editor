@@ -11,18 +11,18 @@ namespace Hryvinskyi\EmailTemplateEditor\Model;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Css\EmailStylesheetCollectorInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\EditorContextFlagInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\EmailStoreResolverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\PreviewPlaceholderInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateAreaResolverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplatePreviewFramerInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateRendererInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\UtilityCssGeneratorInterface;
+use Hryvinskyi\EmailTemplateEditor\Exception\RenderingFailedException;
 use Magento\Email\Model\Template;
 use Magento\Email\Model\TemplateFactory;
 use Magento\Framework\App\State;
-use Magento\Framework\Escaper;
 use Magento\Store\Model\App\Emulation;
-use Magento\Store\Model\StoreManagerInterface;
 use Psr\Log\LoggerInterface;
 
 class TemplateRenderer implements TemplateRendererInterface
@@ -35,12 +35,11 @@ class TemplateRenderer implements TemplateRendererInterface
      * @param State $appState
      * @param Emulation $appEmulation
      * @param TemplateFactory $templateFactory
-     * @param StoreManagerInterface $storeManager
+     * @param EmailStoreResolverInterface $emailStoreResolver
      * @param LoggerInterface $logger
      * @param EditorContextFlagInterface $editorContextFlag
      * @param TemplatePreviewFramerInterface $previewFramer
      * @param PreviewPlaceholderInterface $placeholder
-     * @param Escaper $escaper
      */
     public function __construct(
         private readonly TemplateAreaResolverInterface $areaResolver,
@@ -50,12 +49,11 @@ class TemplateRenderer implements TemplateRendererInterface
         private readonly State $appState,
         private readonly Emulation $appEmulation,
         private readonly TemplateFactory $templateFactory,
-        private readonly StoreManagerInterface $storeManager,
+        private readonly EmailStoreResolverInterface $emailStoreResolver,
         private readonly LoggerInterface $logger,
         private readonly EditorContextFlagInterface $editorContextFlag,
         private readonly TemplatePreviewFramerInterface $previewFramer,
-        private readonly PreviewPlaceholderInterface $placeholder,
-        private readonly Escaper $escaper
+        private readonly PreviewPlaceholderInterface $placeholder
     ) {
     }
 
@@ -85,9 +83,7 @@ class TemplateRenderer implements TemplateRendererInterface
                 ? $this->areaResolver->resolve($templateIdentifier)
                 : $this->resolveAreaForContent($content);
 
-            if ($storeId === 0) {
-                $storeId = (int)$this->getDefaultFrontendStoreId();
-            }
+            $storeId = $this->emailStoreResolver->resolve($storeId);
 
             // A header or footer is half of a document; framed, it renders as the email it is part of.
             if ($templateIdentifier !== null) {
@@ -122,13 +118,18 @@ class TemplateRenderer implements TemplateRendererInterface
 
             return $processedContent;
         } catch (\Exception $e) {
+            // The template's own errors never arrive here: Magento's template filter writes them into
+            // the rendered text. What does is a failure of the shop underneath, whose text names its
+            // database, files and classes, so it goes to the log and the caller learns only that the
+            // email could not be rendered, never something it could show or send as the email.
             $this->logger->error('Template rendering failed: ' . $e->getMessage(), [
                 'exception' => $e,
             ]);
 
-            // escapeHtmlAttr() without single-quote escaping is escapeHtml() for a string, typed as one.
-            return '<div style="color:red;padding:20px;">Rendering Error: '
-                . $this->escaper->escapeHtmlAttr($e->getMessage(), false) . '</div>';
+            throw new RenderingFailedException(
+                __('This email could not be rendered. See the log for details.'),
+                $e
+            );
         } finally {
             if ($emulationStarted) {
                 $this->appEmulation->stopEnvironmentEmulation();
@@ -154,9 +155,7 @@ class TemplateRenderer implements TemplateRendererInterface
                 ? $this->areaResolver->resolve($templateIdentifier)
                 : 'frontend';
 
-            if ($storeId === 0) {
-                $storeId = (int)$this->getDefaultFrontendStoreId();
-            }
+            $storeId = $this->emailStoreResolver->resolve($storeId);
 
             $this->appEmulation->startEnvironmentEmulation($storeId, $area, true);
             $emulationStarted = true;
@@ -176,7 +175,10 @@ class TemplateRenderer implements TemplateRendererInterface
                 'exception' => $e,
             ]);
 
-            return $text;
+            throw new RenderingFailedException(
+                __('This email could not be rendered. See the log for details.'),
+                $e
+            );
         } finally {
             if ($emulationStarted) {
                 $this->appEmulation->stopEnvironmentEmulation();
@@ -266,27 +268,5 @@ class TemplateRenderer implements TemplateRendererInterface
         }
 
         return 'frontend';
-    }
-
-    /**
-     * Get the first available frontend store ID
-     *
-     * @return int
-     */
-    private function getDefaultFrontendStoreId(): int
-    {
-        try {
-            $stores = $this->storeManager->getStores(false);
-
-            foreach ($stores as $store) {
-                if ((bool)$store->getIsActive()) {
-                    return (int)$store->getId();
-                }
-            }
-        } catch (\Exception $e) {
-            $this->logger->warning('Failed to resolve default frontend store: ' . $e->getMessage());
-        }
-
-        return 1;
     }
 }

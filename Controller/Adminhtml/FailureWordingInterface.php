@@ -20,8 +20,8 @@ interface FailureWordingInterface
      * What to tell the administrator about a failure
      *
      * A refusal worded for the administrator is passed on as it is. Any other failure, a failure
-     * to store something included, is logged, and the administrator is told what was asked for
-     * did not happen.
+     * to store something or of the file system included, is logged, and the administrator is told
+     * what was asked for did not happen.
      *
      * @param \Throwable $failure
      * @param Phrase $whatFailed Said when the failure's own text is not for the administrator

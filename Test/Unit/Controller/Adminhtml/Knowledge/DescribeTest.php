@@ -9,230 +9,59 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\Knowledge;
 
-use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\DirectiveReferenceInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\OriginInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\ResolvedValueInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\VariableKnowledgeInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ModifierRegistryInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ReferenceValueResolverInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\VariableKnowledgeRegistryInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ReferenceBatchDescriberInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Knowledge\Describe;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\DirectiveReference;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\EditAffordance;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\ModifierDescriptor;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\Origin;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\ResolvedValue;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\VariableKnowledge;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\DescribeContext;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\DirectiveReferenceParser;
-use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\KnowledgeSerializer;
-use Magento\Backend\App\Action\Context;
-use Magento\Framework\App\RequestInterface;
-use Magento\Framework\Controller\Result\Json;
-use Magento\Framework\Controller\Result\JsonFactory;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\AnswersFailedWrites;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Phrase;
-use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 
 /**
- * The endpoint that describes a document's directives.
- *
- * There is no Magento boot behind these tests, so the controller is built by hand. The backend action
- * base takes a context carrying a large collaborator graph and reads it entirely through getters, so
- * a mocked context with only the request stubbed is enough for a controller to be constructed and
- * exercised; nothing else on the base is touched by an endpoint that only reads parameters and
- * returns a JSON result.
- *
- * The parser, the serializer and the describe context are used for real rather than mocked. All three
- * are dependency-free, and the questions worth asking here - is an unreadable key really unreadable,
- * is the answer really the shape the browser reads, was the template really forgotten - stop meaning
- * anything when the thing under test is a double that was told to say yes.
+ * The endpoint that describes a document's directives: what it reads, and how a failure is told
  */
 class DescribeTest extends TestCase
 {
-    private const STORE_ID = 3;
+    use AnswersFailedWrites;
 
-    private const TEMPLATE_ID = 'order_new';
-
-    private RequestInterface&MockObject $request;
-
-    private Json&MockObject $resultJson;
-
-    private VariableKnowledgeRegistryInterface&MockObject $knowledgeRegistry;
-
-    private ReferenceValueResolverInterface&MockObject $valueResolver;
-
-    private ModifierRegistryInterface&MockObject $modifierRegistry;
-
-    private LoggerInterface&MockObject $logger;
-
-    private DescribeContext $describeContext;
+    private const BATCH = [
+        'truncated' => false,
+        'entries' => [],
+        'modifiers' => [],
+    ];
 
     /**
-     * Request parameters the controller reads
+     * The references, template and store view asked about are described, and the answer is the batch
      *
-     * @var array<string, mixed>
+     * @return void
      */
-    private array $params = [];
+    public function testTheBatchAskedForIsDescribedAndAnswered(): void
+    {
+        $describer = $this->createMock(ReferenceBatchDescriberInterface::class);
+        $describer->expects(self::once())->method('describe')
+            ->with(['var:order.increment_id'], 'order_new', 3)
+            ->willReturn(self::BATCH);
+
+        $this->describe($describer, ['references' => ['var:order.increment_id']]);
+
+        self::assertSame(['success' => true] + self::BATCH, $this->answer);
+    }
 
     /**
-     * What the controller last handed to the JSON result
+     * Anything in the list that is not a string is not a reference and is not passed on as one
      *
-     * @var array<string, mixed>|null
-     */
-    private ?array $payload = null;
-
-    /**
-     * @inheritDoc
-     */
-    protected function setUp(): void
-    {
-        $this->params = [
-            'store_id' => self::STORE_ID,
-            'template_id' => self::TEMPLATE_ID,
-            'references' => [],
-        ];
-
-        $this->request = $this->createMock(RequestInterface::class);
-        $this->request->method('getParam')->willReturnCallback(
-            fn (string $key, mixed $default = null): mixed => $this->params[$key] ?? $default
-        );
-
-        $this->resultJson = $this->createMock(Json::class);
-        $this->resultJson->method('setData')->willReturnCallback(
-            function (mixed $data): Json {
-                $this->payload = $data;
-
-                return $this->resultJson;
-            }
-        );
-
-        $this->knowledgeRegistry = $this->createMock(VariableKnowledgeRegistryInterface::class);
-        $this->knowledgeRegistry->method('describe')->willReturnCallback(
-            fn (DirectiveReferenceInterface $reference): VariableKnowledgeInterface => $this->entry($reference)
-        );
-
-        $this->valueResolver = $this->createMock(ReferenceValueResolverInterface::class);
-        $this->valueResolver->method('resolve')->willReturn(new ResolvedValue());
-
-        $this->modifierRegistry = $this->createMock(ModifierRegistryInterface::class);
-        $this->modifierRegistry->method('getAll')->willReturn([
-            new ModifierDescriptor('escape', 'Escape', 'Escapes the value.'),
-        ]);
-
-        $this->logger = $this->createMock(LoggerInterface::class);
-        $this->describeContext = new DescribeContext();
-    }
-
-    /**
      * @return void
      */
-    public function testEveryRequestedReferenceIsAnsweredIncludingOneWhoseKeyCannotBeRead(): void
+    public function testAReferenceListThatIsNotAListOfStringsIsIgnoredRatherThanCoerced(): void
     {
-        $this->params['references'] = [
-            'config:general/store_information/name',
-            'not a reference at all',
-            'var:order.increment_id',
-        ];
+        $describer = $this->createMock(ReferenceBatchDescriberInterface::class);
+        $describer->expects(self::once())->method('describe')
+            ->with(['var:order.increment_id'], 'order_new', 3)
+            ->willReturn(self::BATCH);
 
-        $this->controller()->execute();
-
-        self::assertTrue($this->payload['success']);
-        self::assertFalse($this->payload['truncated']);
-        self::assertSame(
-            [
-                'config:general/store_information/name',
-                'not a reference at all',
-                'var:order.increment_id',
-            ],
-            array_keys($this->payload['entries'])
-        );
-        self::assertTrue($this->payload['entries']['config:general/store_information/name']['known']);
-        self::assertFalse($this->payload['entries']['not a reference at all']['known']);
-        self::assertSame(
-            'not a reference at all',
-            $this->payload['entries']['not a reference at all']['reference']
-        );
-    }
-
-    /**
-     * @return void
-     */
-    public function testTheBatchIsCappedAndTheOverflowIsReportedRatherThanDropped(): void
-    {
-        $references = [];
-
-        for ($index = 1; $index <= 201; $index++) {
-            $references[] = 'var:field' . $index;
-        }
-
-        $this->params['references'] = $references;
-
-        $this->controller()->execute();
-
-        self::assertTrue($this->payload['truncated']);
-        self::assertCount(200, $this->payload['entries']);
-        self::assertArrayHasKey('var:field200', $this->payload['entries']);
-        self::assertArrayNotHasKey('var:field201', $this->payload['entries']);
-    }
-
-    /**
-     * @return void
-     */
-    public function testTheModifierVocabularyTravelsWithEveryAnswer(): void
-    {
-        $this->controller()->execute();
-
-        self::assertSame(
-            [['name' => 'escape', 'label' => 'Escape', 'description' => 'Escapes the value.',
-                'implemented' => true, 'arguments' => []]],
-            $this->payload['modifiers']
-        );
-    }
-
-    /**
-     * @return void
-     */
-    public function testTheTemplateBeingDescribedIsStatedWhileDescribingAndForgottenAfterwards(): void
-    {
-        $seen = [];
-
-        $registry = $this->createMock(VariableKnowledgeRegistryInterface::class);
-        $registry->method('describe')->willReturnCallback(
-            function (DirectiveReferenceInterface $reference) use (&$seen): VariableKnowledgeInterface {
-                $seen[] = [$this->describeContext->getTemplateId(), $this->describeContext->getStoreId()];
-
-                return $this->entry($reference);
-            }
-        );
-        $this->knowledgeRegistry = $registry;
-        $this->params['references'] = ['var:order.increment_id'];
-
-        $this->controller()->execute();
-
-        self::assertSame([[self::TEMPLATE_ID, self::STORE_ID]], $seen);
-        self::assertSame('', $this->describeContext->getTemplateId());
-        self::assertSame(0, $this->describeContext->getStoreId());
-    }
-
-    /**
-     * @return void
-     */
-    public function testTheTemplateIsForgottenEvenWhenDescribingFails(): void
-    {
-        $this->knowledgeRegistry = $this->createMock(VariableKnowledgeRegistryInterface::class);
-        $this->knowledgeRegistry->method('describe')->willThrowException(
-            new RuntimeException('No edit affordance resolver claims an origin of kind "config".')
-        );
-        $this->params['references'] = ['var:order.increment_id'];
-
-        $this->controller()->execute();
-
-        self::assertSame('', $this->describeContext->getTemplateId());
-        self::assertSame(0, $this->describeContext->getStoreId());
+        $this->describe($describer, ['references' => ['var:order.increment_id', ['nested'], 17]]);
     }
 
     /**
@@ -241,23 +70,19 @@ class DescribeTest extends TestCase
     public function testAnUnexpectedFailureIsLoggedAndAnsweredWithoutRepeatingWhatItSaid(): void
     {
         $failure = new RuntimeException('Table hryvinskyi_email_template_override does not exist.');
-
-        $this->knowledgeRegistry = $this->createMock(VariableKnowledgeRegistryInterface::class);
-        $this->knowledgeRegistry->method('describe')->willThrowException($failure);
-        $this->params['references'] = ['var:order.increment_id'];
-
-        $this->logger->expects(self::once())
+        $describer = $this->createMock(ReferenceBatchDescriberInterface::class);
+        $describer->method('describe')->willThrowException($failure);
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::once())
             ->method('error')
             ->with(self::stringContains('Table hryvinskyi_email_template_override'), ['exception' => $failure]);
 
-        $this->controller()->execute();
+        $this->describe($describer, ['references' => ['var:order.increment_id']], $logger);
 
-        self::assertFalse($this->payload['success']);
-        self::assertStringNotContainsString(
-            'hryvinskyi_email_template_override',
-            $this->payload['message']
+        self::assertSame(
+            ['success' => false, 'message' => 'The directives in this template could not be described.'],
+            $this->answer
         );
-        self::assertArrayNotHasKey('entries', $this->payload);
     }
 
     /**
@@ -265,113 +90,36 @@ class DescribeTest extends TestCase
      */
     public function testARefusalThatWordsItselfIsPassedOnUnchangedAndNotLogged(): void
     {
-        $this->knowledgeRegistry = $this->createMock(VariableKnowledgeRegistryInterface::class);
-        $this->knowledgeRegistry->method('describe')->willThrowException(
+        $describer = $this->createMock(ReferenceBatchDescriberInterface::class);
+        $describer->method('describe')->willThrowException(
             new LocalizedException(new Phrase('This store view no longer exists.'))
         );
-        $this->params['references'] = ['var:order.increment_id'];
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::never())->method('error');
 
-        $this->logger->expects(self::never())->method('error');
+        $this->describe($describer, ['references' => ['var:order.increment_id']], $logger);
 
-        $this->controller()->execute();
-
-        self::assertFalse($this->payload['success']);
-        self::assertSame('This store view no longer exists.', $this->payload['message']);
+        self::assertSame(['success' => false, 'message' => 'This store view no longer exists.'], $this->answer);
     }
 
     /**
+     * Run the endpoint for template order_new in store view 3
+     *
+     * @param ReferenceBatchDescriberInterface $describer
+     * @param array<string, mixed> $params
+     * @param LoggerInterface|null $logger
      * @return void
      */
-    public function testTheValueBlockIsTheOneTheValueReaderProduced(): void
-    {
-        $this->valueResolver = $this->createMock(ReferenceValueResolverInterface::class);
-        $this->valueResolver->expects(self::once())
-            ->method('resolve')
-            ->with(self::anything(), self::STORE_ID, self::TEMPLATE_ID)
-            ->willReturn(new ResolvedValue(
-                true,
-                true,
-                'Acme Ltd',
-                false,
-                ResolvedValueInterface::SCOPE_STORE,
-                self::STORE_ID,
-                'Theitbay Store View'
-            ));
-        $this->params['references'] = ['config:general/store_information/name'];
-
-        $this->controller()->execute();
-
-        self::assertSame(
-            [
-                'available' => true,
-                'exact' => true,
-                'truncated' => false,
-                'scope' => 'stores',
-                'scopeId' => self::STORE_ID,
-                'scopeLabel' => 'Theitbay Store View',
-                'preview' => 'Acme Ltd',
-            ],
-            $this->payload['entries']['config:general/store_information/name']['value']
-        );
-    }
-
-    /**
-     * @return void
-     */
-    public function testAReferenceListThatIsNotAListOfStringsIsIgnoredRatherThanCoerced(): void
-    {
-        $this->params['references'] = ['var:order.increment_id', ['nested'], 17];
-
-        $this->controller()->execute();
-
-        self::assertSame(['var:order.increment_id'], array_keys($this->payload['entries']));
-    }
-
-    /**
-     * The controller under test, wired to whatever the current test has arranged
-     *
-     * @return Describe
-     */
-    private function controller(): Describe
-    {
-        $resultJsonFactory = $this->createMock(JsonFactory::class);
-        $resultJsonFactory->method('create')->willReturn($this->resultJson);
-
-        $context = $this->createMock(Context::class);
-        $context->method('getRequest')->willReturn($this->request);
-
-        return new Describe(
-            $context,
-            $resultJsonFactory,
-            new DirectiveReferenceParser(),
-            $this->knowledgeRegistry,
-            $this->valueResolver,
-            $this->modifierRegistry,
-            $this->describeContext,
-            new KnowledgeSerializer(),
-            $this->logger
-        );
-    }
-
-    /**
-     * A knowledge entry standing in for whatever the base would have said
-     *
-     * @param DirectiveReferenceInterface $reference Reference the entry describes
-     * @return VariableKnowledgeInterface
-     */
-    private function entry(DirectiveReferenceInterface $reference): VariableKnowledgeInterface
-    {
-        return new VariableKnowledge(
-            $reference,
-            true,
-            'Store name',
-            'The name of the store the message is sent from.',
-            VariableKnowledgeInterface::OUTPUT_TEXT,
-            new Origin(OriginInterface::KIND_CONFIG, $reference->getExpression(), 'Read from configuration.'),
-            [],
-            null,
-            false,
-            EditAffordance::link('Open Store Information', 'https://admin/config')
-        );
+    private function describe(
+        ReferenceBatchDescriberInterface $describer,
+        array $params,
+        ?LoggerInterface $logger = null
+    ): void {
+        (new Describe(
+            $this->contextWith($params + ['template_id' => 'order_new', 'store_id' => '3']),
+            $this->answeringJson(),
+            $describer,
+            new FailureWording($logger ?? $this->createMock(LoggerInterface::class))
+        ))->execute();
     }
 }

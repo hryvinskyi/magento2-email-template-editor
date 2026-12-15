@@ -13,6 +13,7 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateVersionInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateRendererInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateVersionRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Backend\App\Action;
@@ -33,13 +34,15 @@ class Preview extends Action implements HttpPostActionInterface
      * @param TemplateRendererInterface $templateRenderer
      * @param TemplateVersionRepositoryInterface $versionRepository
      * @param ThemeRepositoryInterface $themeRepository
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
         private readonly TemplateRendererInterface $templateRenderer,
         private readonly TemplateVersionRepositoryInterface $versionRepository,
-        private readonly ThemeRepositoryInterface $themeRepository
+        private readonly ThemeRepositoryInterface $themeRepository,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -90,7 +93,10 @@ class Preview extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The version preview could not be rendered. See the log for details.')
+                ),
             ]);
         }
     }

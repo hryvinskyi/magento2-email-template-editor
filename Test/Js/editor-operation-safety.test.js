@@ -317,6 +317,113 @@ test('the schedule panel labels and counts down saved dates on the store view\'s
         ['Scheduled', 'Starts in 2 hours'], 'a start in the browser\'s past that the store view has not reached');
 });
 
+[
+    ['a draft, whose panel shows the published version', {entity_id: 23, status: 'draft', has_draft: true,
+        has_published: true, published: {entity_id: 7, is_active: true}}, false, 7],
+    ['a published version', {entity_id: 11, status: 'published', has_draft: false, has_published: true,
+        published: {entity_id: 7, is_active: true}}, false, 11]
+].forEach(function (row) {
+    test('the schedule panel over ' + row[0] + ' changes the dates of the row it shows', function () {
+        var env = setUp();
+
+        env.editor.loadTemplate('welcome', row[1].entity_id, null, row[2]);
+        env.ajax.last().resolve({success: true, template: Object.assign({content: '<p>Welcome</p>',
+            subject: 'Welcome', store_id: 0}, row[1])});
+        env.editor.editScheduleFrom = env.ko.observable('');
+        env.editor.editScheduleTo = env.ko.observable('');
+        env.editor.showEditScheduleModal = env.ko.observable(false);
+        env.editor.urls.updateSchedule = 'schedule';
+        env.editor._ajax = Object.getPrototypeOf(env.editor)._ajax;
+        env.editor.changePanelSchedule({active_from: '', active_to: ''});
+
+        assertLike([env.ajax.last().options.url, env.ajax.last().options.data.entity_id], ['schedule', row[3]],
+            'the request names the row whose dates the panel shows');
+    });
+});
+
+[
+    ['the default template', {entity_id: null, status: 'published', has_draft: false, has_published: true,
+        published: {entity_id: 7, is_active: true}}, true,
+        'The default template has no publication dates. Open the template\'s draft or published version to change them.'],
+    ['a draft of a template never published', {entity_id: 23, status: 'draft', has_draft: true,
+        has_published: false}, false,
+        'This template has no published version, so it has no publication dates to change. Publish it first.']
+].forEach(function (row) {
+    test('the schedule panel over ' + row[0] + ' sends nothing and says why', function () {
+        var env = setUp(),
+            requests;
+
+        env.editor.loadTemplate('welcome', row[1].entity_id, null, row[2]);
+        env.ajax.last().resolve({success: true, template: Object.assign({content: '<p>Welcome</p>',
+            subject: 'Welcome', store_id: 0}, row[1])});
+        env.editor.editScheduleFrom = env.ko.observable('');
+        env.editor.editScheduleTo = env.ko.observable('');
+        env.editor.showEditScheduleModal = env.ko.observable(false);
+        env.editor.urls.updateSchedule = 'schedule';
+        env.editor._ajax = Object.getPrototypeOf(env.editor)._ajax;
+        requests = env.ajax.count();
+        env.editor.changePanelSchedule({active_from: '', active_to: ''});
+
+        assertSame(env.ajax.count(), requests, 'no request is sent');
+        assertSame(env.alerts.length ? env.alerts[env.alerts.length - 1].content : null, row[3],
+            'the administrator is told why');
+    });
+});
+
+test('Remove in the schedule panel asks to clear the dates of the row the panel shows', function () {
+    var env = setUp(),
+        events = {};
+
+    open(env, {entity_id: 23, store_id: 0, status: 'draft', has_draft: true, has_published: true,
+        published: {entity_id: 7, is_active: true}});
+    env.registry.set('undefined.schedulePanel', {
+        on: function (event, listener) { events[event] = listener; },
+        setDates: function () { return undefined; },
+        setWindow: function () { return undefined; }
+    });
+    env.editor._initSubscriptions();
+    env.editor.editScheduleFrom = env.ko.observable('2999-01-01 00:00:00');
+    env.editor.editScheduleTo = env.ko.observable('');
+    env.editor.showEditScheduleModal = env.ko.observable(false);
+    env.editor.urls.updateSchedule = 'schedule';
+    env.editor._ajax = Object.getPrototypeOf(env.editor)._ajax;
+    events.scheduleChange({active_from: '', active_to: ''});
+
+    assertLike([env.ajax.last().options.url, env.ajax.last().options.data.entity_id,
+        env.ajax.last().options.data.active_from, env.ajax.last().options.data.active_to],
+        ['schedule', 7, '', ''], 'the published version\'s dates are cleared');
+});
+
+[
+    ['still opening', null,
+        'The template is still opening. Change its dates once it has opened.'],
+    ['that failed to open', {success: false},
+        'The template did not open, so its dates cannot be changed. Open it again first.']
+].forEach(function (row) {
+    test('the schedule panel over another template ' + row[0] + ' sends nothing and says why', function () {
+        var env = setUp(),
+            requests;
+
+        open(env, {entity_id: 23, store_id: 0, status: 'draft', has_draft: true, has_published: true,
+            published: {entity_id: 7, is_active: true}});
+        env.editor.loadTemplate('order', 31);
+        if (row[1]) {
+            env.ajax.last().resolve(row[1]);
+        }
+        env.editor.editScheduleFrom = env.ko.observable('');
+        env.editor.editScheduleTo = env.ko.observable('');
+        env.editor.showEditScheduleModal = env.ko.observable(false);
+        env.editor.urls.updateSchedule = 'schedule';
+        env.editor._ajax = Object.getPrototypeOf(env.editor)._ajax;
+        requests = env.ajax.count();
+        env.editor.changePanelSchedule({active_from: '', active_to: ''});
+
+        assertSame(env.ajax.count(), requests, 'the dates of the template opened before are left alone');
+        assertSame(env.alerts.length ? env.alerts[env.alerts.length - 1].content : null, row[2],
+            'the administrator is told why');
+    });
+});
+
 test('a schedule change of the published version leaves the default view without dates and badges', function () {
     var env = setUp(),
         panel = schedulePanel(env);

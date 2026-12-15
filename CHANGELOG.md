@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-15
+
+### Added
+- `VersionRestorerInterface` restores a version as the template's draft.
+- `TestEmailSenderInterface` sends the email the editor shows to one address.
+- `Knowledge\ReferenceBatchDescriberInterface` describes a list of directive references, at most 200 in one request.
+- `EditorContentRendererInterface` renders the editor's email with the chosen sample data, the typed variables and the editor's stylesheets. The preview and the test email both render through it, so the email sent is the email shown.
+- `Exception\RenderingFailedException` reports an email that could not be rendered.
+- `EmailStoreResolverInterface` names the store view an email for All Store Views is rendered and sent as: the default store view.
+
+### Changed
+- The endpoints that restore a version, send a test email, describe directives and preview the editor's email only read the request, call the service and report the outcome.
+- `TemplateRendererInterface::render()` and `renderPlain()` throw `RenderingFailedException` when the shop underneath fails, instead of returning a message or the unrendered text. Errors in the template's own directives are still written into the rendered email.
+
+### Removed
+- The admin route `emaileditor/template/checkScheduleConflict`. Nothing in the editor called it. Publishing still checks for schedule conflicts.
+
+### Fixed
+- **Edit** and **Remove** in the schedule panel above a draft changed the draft instead of the published version whose dates the panel shows, and the server refused the change. They now change the published version. In the default template's view, when the template has no published version, while another template is opening or after it failed to open, they send nothing and say why.
+- The template list, drafts, themes, theme export, version history and comparison, previews, the test email, sample data and variables answered an unexpected failure with its own text, which can name tables and files. The failure is now logged, and the administrator sees what did not happen. A message written for the administrator, such as a mail server's refusal, a missing record or a value a configuration field refused, is still shown as it is.
+- A failure of the file system, a path it refused included, was shown with the server's paths. It is now logged, and the administrator sees what did not happen.
+- A preview that failed around the template, for example in the database or the store emulation, showed the failure's text inside the email. It now says the email could not be rendered and logs the failure.
+- A test email whose render failed was sent anyway, with an error message as its body or the subject's raw directives, and the editor reported it as sent. Nothing is sent now, and the editor says the email could not be rendered.
+- An email previewed or sent for All Store Views was rendered as the first active store view, its sample data named the admin store, and it was sent from the default store view's contact. All three now use the default store view. A sample read from an order or a customer is still read from any store and names that record's store.
+- Restoring a version that names no email template made a draft that belonged to no template. Such a version is now refused, and nothing is created.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added

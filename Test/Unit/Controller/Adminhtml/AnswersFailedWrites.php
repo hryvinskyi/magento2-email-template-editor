@@ -10,13 +10,13 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml;
 
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\MocksGeneratedFactories;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Request\Http;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Exception\CouldNotDeleteException;
 use Magento\Framework\Exception\CouldNotSaveException;
-use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -24,6 +24,8 @@ use Psr\Log\LoggerInterface;
  */
 trait AnswersFailedWrites
 {
+    use MocksGeneratedFactories;
+
     /**
      * What the endpoint last handed to its JSON result
      *
@@ -100,21 +102,5 @@ trait AnswersFailedWrites
     private function failedDelete(): CouldNotDeleteException
     {
         return new CouldNotDeleteException(__('Could not delete: SQLSTATE[HY000]: General error'));
-    }
-
-    /**
-     * A mock of a factory the framework generates, whether or not it has been generated yet
-     *
-     * @template T of object
-     * @param class-string<T> $factoryClass
-     * @return T&MockObject
-     */
-    private function generatedFactory(string $factoryClass): MockObject
-    {
-        $builder = $this->getMockBuilder($factoryClass)->disableOriginalConstructor();
-
-        return method_exists($factoryClass, 'create')
-            ? $builder->onlyMethods(['create'])->getMock()
-            : $builder->addMethods(['create'])->getMock();
     }
 }

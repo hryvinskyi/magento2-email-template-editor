@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Version;
 
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateVersionRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpGetActionInterface;
@@ -19,17 +21,21 @@ use Magento\Framework\Controller\Result\JsonFactory;
 
 class Diff extends Action implements HttpGetActionInterface, HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::history';
 
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param TemplateVersionRepositoryInterface $versionRepository
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplateVersionRepositoryInterface $versionRepository
+        private readonly TemplateVersionRepositoryInterface $versionRepository,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -42,8 +48,8 @@ class Diff extends Action implements HttpGetActionInterface, HttpPostActionInter
     public function execute(): Json
     {
         $resultJson = $this->resultJsonFactory->create();
-        $versionIdA = (int)$this->getRequest()->getParam('version_id_a', 0);
-        $versionIdB = (int)$this->getRequest()->getParam('version_id_b', 0);
+        $versionIdA = $this->intParam('version_id_a');
+        $versionIdB = $this->intParam('version_id_b');
 
         if (!$versionIdA || !$versionIdB) {
             return $resultJson->setData([
@@ -82,7 +88,10 @@ class Diff extends Action implements HttpGetActionInterface, HttpPostActionInter
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The versions could not be compared. See the log for details.')
+                ),
             ]);
         }
     }

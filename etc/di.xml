@@ -36,6 +36,14 @@
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplatePublisher"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateDraftSaverInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplateDraftSaver"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\VersionRestorerInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\VersionRestorer"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\EditorContentRendererInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\EditorContentRenderer"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\EmailStoreResolverInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\EmailStoreResolver"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\TestEmailSenderInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\TestEmailSender"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateEditPublisherInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplateEditPublisher"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\LivePublicationResolverInterface"
@@ -139,6 +147,8 @@
                 type="Hryvinskyi\EmailTemplateEditor\Model\Knowledge\CustomVariableIndex"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\Knowledge\DescribeContextInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\Knowledge\DescribeContext"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ReferenceBatchDescriberInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Knowledge\ReferenceBatchDescriber"/>
 
     <!--
         Variable Knowledge: entries and the registry that answers with them.

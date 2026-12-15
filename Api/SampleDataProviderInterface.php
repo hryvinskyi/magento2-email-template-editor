@@ -29,7 +29,9 @@ interface SampleDataProviderInterface
      * Get template variables populated with sample data from this provider
      *
      * @param string $templateIdentifier Template identifier for context-specific data
-     * @param int $storeId Store ID for store-scoped data
+     * @param int $storeId Store view the email is edited for; 0 is All Store Views, where a record
+     *        of any store may be read. A sample read from a record names that record's store; a sample
+     *        that reads no record names the default store view
      * @param string|null $entityId Optional entity ID for entity-specific data (e.g., order ID)
      * @return array<string, mixed>
      */

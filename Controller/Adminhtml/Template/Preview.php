@@ -9,9 +9,8 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\CustomVariableMergerInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\SampleDataProviderPoolInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateRendererInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\EditorContentRendererInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
@@ -32,19 +31,17 @@ class Preview extends Action implements HttpPostActionInterface
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param RawFactory $resultRawFactory
-     * @param TemplateRendererInterface $templateRenderer
-     * @param SampleDataProviderPoolInterface $sampleDataProviderPool
-     * @param CustomVariableMergerInterface $customVariableMerger
+     * @param EditorContentRendererInterface $contentRenderer
      * @param Escaper $escaper
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
         private readonly RawFactory $resultRawFactory,
-        private readonly TemplateRendererInterface $templateRenderer,
-        private readonly SampleDataProviderPoolInterface $sampleDataProviderPool,
-        private readonly CustomVariableMergerInterface $customVariableMerger,
-        private readonly Escaper $escaper
+        private readonly EditorContentRendererInterface $contentRenderer,
+        private readonly Escaper $escaper,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -60,9 +57,6 @@ class Preview extends Action implements HttpPostActionInterface
 
         try {
             $templateContent = $this->stringParam('template_content');
-            $templateIdentifier = $this->stringParam('template_identifier');
-            $storeId = $this->intParam('store_id');
-            $providerCode = $this->stringParam('provider_code', 'mock');
 
             if ($templateContent === '') {
                 if ($isRaw) {
@@ -75,29 +69,22 @@ class Preview extends Action implements HttpPostActionInterface
                 ]);
             }
 
-            $provider = $this->sampleDataProviderPool->getProvider($providerCode);
-            $variables = $provider->getVariables(
-                $templateIdentifier,
-                $storeId,
-                $this->optionalStringParam('entity_id')
-            );
-            $variables = $this->customVariableMerger->merge(
-                $variables,
-                $this->optionalStringParam('custom_variables')
-            );
-
-            $isMockData = $providerCode === 'mock';
-
-            $html = $this->templateRenderer->render(
+            $html = $this->contentRenderer->render(
+                $this->stringParam('template_identifier'),
+                $this->intParam('store_id'),
                 $templateContent,
-                $variables,
-                $storeId,
-                $this->optionalStringParam('custom_css'),
-                $this->optionalStringParam('tailwind_css'),
-                $templateIdentifier !== '' ? $templateIdentifier : null,
-                $isMockData,
-                $this->optionalStringParam('theme_css')
-            );
+                '',
+                [
+                    'provider_code' => $this->stringParam('provider_code', 'mock'),
+                    'entity_id' => $this->optionalStringParam('entity_id'),
+                    'custom_variables' => $this->optionalStringParam('custom_variables'),
+                ],
+                [
+                    'custom_css' => $this->optionalStringParam('custom_css'),
+                    'tailwind_css' => $this->optionalStringParam('tailwind_css'),
+                    'theme_css' => $this->optionalStringParam('theme_css'),
+                ]
+            )['body'];
 
             if ($isRaw) {
                 return $this->rawResult($html);
@@ -108,14 +95,19 @@ class Preview extends Action implements HttpPostActionInterface
                 'html' => $html,
             ]);
         } catch (\Exception $e) {
+            $told = $this->failureWording->explain(
+                $e,
+                __('The preview could not be rendered. See the log for details.')
+            );
+
             if ($isRaw) {
                 return $this->rawResult('<p style="color:#eb5202;padding:20px;">Error: '
-                    . $this->escaper->escapeHtmlAttr($e->getMessage(), false) . '</p>');
+                    . $this->escaper->escapeHtmlAttr($told, false) . '</p>');
             }
 
             return $this->resultJsonFactory->create()->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $told,
             ]);
         }
     }
