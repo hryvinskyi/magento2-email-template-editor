@@ -13,6 +13,25 @@ define([
 ], function (Component, ko, $, uiAlert) {
     'use strict';
 
+    /**
+     * The panel's status for each verdict the server gives on saved dates
+     */
+    var STATUS_OF_VERDICT = {
+            open: 'active',
+            starts_later: 'scheduled',
+            ended: 'expired'
+        },
+
+        /**
+         * The label shown for each status
+         */
+        LABEL_OF_STATUS = {
+            none: '',
+            scheduled: 'Scheduled',
+            active: 'Active',
+            expired: 'Expired'
+        };
+
     return Component.extend({
         defaults: {
             template: 'Hryvinskyi_EmailTemplateEditor/email-editor/schedule-panel',
@@ -20,7 +39,8 @@ define([
             activeTo: '',
             showModal: false,
             modalFrom: '',
-            modalTo: ''
+            modalTo: '',
+            judged: null
         },
 
         /**
@@ -36,7 +56,8 @@ define([
                 'activeTo',
                 'showModal',
                 'modalFrom',
-                'modalTo'
+                'modalTo',
+                'judged'
             ]);
 
             this.hasSchedule = ko.computed(function () {
@@ -52,27 +73,7 @@ define([
             }, this);
 
             this.statusLabel = ko.computed(function () {
-                var from = this.activeFrom(),
-                    to = this.activeTo(),
-                    now, fromDate, toDate;
-
-                if (from === '' && to === '') {
-                    return '';
-                }
-
-                now = new Date();
-                fromDate = from ? new Date(from.replace(' ', 'T')) : null;
-                toDate = to ? new Date(to.replace(' ', 'T')) : null;
-
-                if (fromDate && now < fromDate) {
-                    return 'Scheduled';
-                }
-
-                if (toDate && now > toDate) {
-                    return 'Expired';
-                }
-
-                return 'Active';
+                return LABEL_OF_STATUS[this.getStatus()];
             }, this);
 
             this.statusBadgeCss = ko.computed(function () {
@@ -126,7 +127,7 @@ define([
                     return '100%';
                 }
 
-                now = new Date();
+                now = this._now();
                 fromDate = new Date(from.replace(' ', 'T'));
 
                 if (!to) {
@@ -163,7 +164,7 @@ define([
                     return '';
                 }
 
-                now = new Date();
+                now = this._now();
 
                 if (label === 'Scheduled' && from) {
                     target = new Date(from.replace(' ', 'T'));
@@ -229,6 +230,58 @@ define([
         },
 
         /**
+         * Record the server's verdict for the dates the panel holds now, and the time it judged at
+         *
+         * @param {string|null} verdict 'open', 'starts_later', 'ended', or null for no dates
+         * @param {string|null} [judgedAt] Y-m-d H:i:s on the store view's clock
+         */
+        setWindow: function (verdict, judgedAt) {
+            this.judged({
+                from: this.activeFrom(),
+                to: this.activeTo(),
+                verdict: verdict || null,
+                judgedAt: judgedAt || null,
+                receivedAt: Date.now()
+            });
+        },
+
+        /**
+         * The server's judgement of the dates the panel holds now, or null when they are not the
+         * ones it judged: dates the administrator has typed and not saved yet
+         *
+         * @return {Object|null}
+         */
+        _judgedNow: function () {
+            var judged = this.judged();
+
+            return judged && judged.from === this.activeFrom() && judged.to === this.activeTo()
+                ? judged
+                : null;
+        },
+
+        /**
+         * The time a countdown and the progress are measured from
+         *
+         * For saved dates, the store view's time the server judged them at, moved on by the time the
+         * browser has seen pass since the answer arrived, so the countdown agrees with the label
+         * whatever the browser's own clock says. For dates typed and not saved yet, the browser's
+         * clock, as nothing else has judged them.
+         *
+         * @return {Date}
+         */
+        _now: function () {
+            var judged = this._judgedNow();
+
+            if (!judged || !judged.judgedAt) {
+                return new Date();
+            }
+
+            return new Date(
+                new Date(judged.judgedAt.replace(' ', 'T')).getTime() + (Date.now() - judged.receivedAt)
+            );
+        },
+
+        /**
          * Get active date range for save requests.
          *
          * @return {Object}
@@ -243,15 +296,24 @@ define([
         /**
          * Get the current schedule status as a lowercase key.
          *
+         * Saved dates take the server's verdict, judged on the store view's clock that its emails
+         * are sent on. The browser's clock decides only for dates the administrator has typed and
+         * not saved yet, which the server has not judged.
+         *
          * @return {string}
          */
         getStatus: function () {
             var from = this.activeFrom(),
                 to = this.activeTo(),
+                judged = this._judgedNow(),
                 now, fromDate, toDate;
 
             if (from === '' && to === '') {
                 return 'none';
+            }
+
+            if (judged && STATUS_OF_VERDICT[judged.verdict]) {
+                return STATUS_OF_VERDICT[judged.verdict];
             }
 
             now = new Date();

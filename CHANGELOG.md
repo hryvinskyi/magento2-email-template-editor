@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-15
+
+### Added
+- **Panels from other modules.** A child of the `emailTemplateEditor` UI component in the `editorPanels` area gets a narrow API (`getEditorPanelApi()`, typed in `editor-panels.d.ts`): the context with its revision, the live buffers, edits to the working draft, and the real outcome of a preview or a save. The editor itself has no AI code, configuration or assets.
+- **View published version** opens the opened template's own version in use today: a version dated for today before an undated one, within each the store view's before All Store Views, and the oldest on a tie. Otherwise it opens the newest switched-off version of the store view, else of All Store Views, whose dates neither start later nor have ended. A copy made for a theme is its own template in the list. When there is no such version, it says so.
+
+### Changed
+- A live edit and its publication are one request and one database transaction. Each version holds the content and the comment of the administrator who published it, and a failed version save leaves the live email as it was.
+- Every publication of a template and store view waits for any other one, so two publications never get the same version number.
+- The on/off switch sets the state it shows. The switch, the notice above a draft and **View published version** all use the same published version (see the README).
+- **Close draft** and **Discard** are offered for the draft on screen, an inactive one included, and not for a scheduled version or the default template.
+- A version's dates are judged on the selected store view's clock everywhere: in the sending path, in the choice of published version, in the SCHEDULED and EXPIRED badges, and in the schedule panel's label, countdown and progress. Dates typed but not saved yet still use the browser's clock. `TemplateOverrideRepositoryInterface::getActiveScheduledPublished()` uses the store view's clock too.
+- The notice above a draft says whether the published version is switched on or off, and when a published version whose dates include today keeps sending after this draft is published without dates.
+- Scheduled versions are read-only. The preview blocks network requests, including images loaded by URL, and runs sandboxed.
+- A failed save or delete is logged, and the administrator sees a general message instead of the database's text.
+- Publish, Discard and confirmation dialogs say why they cannot run now instead of doing nothing.
+- The editor's template loading is split into focused services behind `TemplateLoaderInterface`, which keeps working.
+
+### Fixed
+- A schedule conflict that named another version's draft could run markup from that name in an alert.
+- A draft save, discard, reset or publication that finished after another template was opened left the sidebar out of date.
+- Tailwind class names written with character references (`&amp;`, `&#58;`) in a class attribute were read differently from the browser.
+
+### Deprecated
+- A switch request that does not say which state it wants still switches the version to the opposite state, because editor pages opened before the update send such requests. This will be removed in the next major version.
+
 ## [1.4.1] - 2026-11-07
 
 ### Changed

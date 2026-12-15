@@ -13,15 +13,22 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateVersionRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\NamesTheSignedInAuthor;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Backend\Model\Auth\Session as AuthSession;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
+use Magento\Framework\Stdlib\DateTime\DateTime;
 
 class Restore extends Action implements HttpPostActionInterface
 {
+    use NamesTheSignedInAuthor;
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::history';
 
     /**
@@ -31,6 +38,8 @@ class Restore extends Action implements HttpPostActionInterface
      * @param TemplateOverrideRepositoryInterface $overrideRepository
      * @param TemplateOverrideInterfaceFactory $overrideFactory
      * @param AuthSession $authSession
+     * @param FailureWordingInterface $failureWording
+     * @param DateTime $dateTime
      */
     public function __construct(
         Context $context,
@@ -38,7 +47,9 @@ class Restore extends Action implements HttpPostActionInterface
         private readonly TemplateVersionRepositoryInterface $versionRepository,
         private readonly TemplateOverrideRepositoryInterface $overrideRepository,
         private readonly TemplateOverrideInterfaceFactory $overrideFactory,
-        private readonly AuthSession $authSession
+        private readonly AuthSession $authSession,
+        private readonly FailureWordingInterface $failureWording,
+        private readonly DateTime $dateTime
     ) {
         parent::__construct($context);
     }
@@ -51,7 +62,7 @@ class Restore extends Action implements HttpPostActionInterface
     public function execute(): Json
     {
         $resultJson = $this->resultJsonFactory->create();
-        $versionId = (int)$this->getRequest()->getParam('version_id', 0);
+        $versionId = $this->intParam('version_id');
 
         if (!$versionId) {
             return $resultJson->setData([
@@ -80,19 +91,19 @@ class Restore extends Action implements HttpPostActionInterface
             $draft->setTailwindCss($version->getTailwindCss());
             $draft->setThemeId($version->getThemeId());
 
-            $adminUser = $this->authSession->getUser();
+            $author = $this->authorIn($this->authSession);
 
-            if ($draft->getEntityId() === null && $adminUser !== null) {
-                $draft->setCreatedByUserId((int)$adminUser->getId());
-                $draft->setCreatedByUsername((string)$adminUser->getUserName());
+            if ($draft->getEntityId() === null && $author !== null) {
+                $draft->setCreatedByUserId($author['id']);
+                $draft->setCreatedByUsername($author['name']);
             }
 
-            if ($adminUser !== null) {
-                $draft->setLastEditedByUserId((int)$adminUser->getId());
-                $draft->setLastEditedByUsername((string)$adminUser->getUserName());
+            if ($author !== null) {
+                $draft->setLastEditedByUserId($author['id']);
+                $draft->setLastEditedByUsername($author['name']);
             }
 
-            $draft->setLastEditedAt((new \DateTime())->format('Y-m-d H:i:s'));
+            $draft->setLastEditedAt($this->dateTime->gmtDate());
             $this->overrideRepository->save($draft);
 
             $versionNumber = $version->getVersionNumber();
@@ -107,7 +118,10 @@ class Restore extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The version could not be restored. See the log for details.')
+                ),
             ]);
         }
     }

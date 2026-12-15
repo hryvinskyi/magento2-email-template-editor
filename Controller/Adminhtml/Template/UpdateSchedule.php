@@ -10,6 +10,9 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
 use Hryvinskyi\EmailTemplateEditor\Api\TemplatePublisherInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
+use Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindowInterface;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
@@ -18,17 +21,23 @@ use Magento\Framework\Controller\Result\JsonFactory;
 
 class UpdateSchedule extends Action implements HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param TemplatePublisherInterface $templatePublisher
+     * @param FailureWordingInterface $failureWording
+     * @param PublicationWindowInterface $window
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplatePublisherInterface $templatePublisher
+        private readonly TemplatePublisherInterface $templatePublisher,
+        private readonly FailureWordingInterface $failureWording,
+        private readonly PublicationWindowInterface $window
     ) {
         parent::__construct($context);
     }
@@ -43,7 +52,7 @@ class UpdateSchedule extends Action implements HttpPostActionInterface
         $resultJson = $this->resultJsonFactory->create();
 
         try {
-            $entityId = (int)$this->getRequest()->getParam('entity_id', 0);
+            $entityId = $this->intParam('entity_id');
 
             if (!$entityId) {
                 return $resultJson->setData([
@@ -52,11 +61,8 @@ class UpdateSchedule extends Action implements HttpPostActionInterface
                 ]);
             }
 
-            $activeFrom = $this->getRequest()->getParam('active_from');
-            $activeTo = $this->getRequest()->getParam('active_to');
-
-            $activeFromValue = $activeFrom !== null && $activeFrom !== '' ? (string)$activeFrom : null;
-            $activeToValue = $activeTo !== null && $activeTo !== '' ? (string)$activeTo : null;
+            $activeFromValue = $this->optionalStringParam('active_from');
+            $activeToValue = $this->optionalStringParam('active_to');
 
             $this->templatePublisher->updateSchedule($entityId, $activeFromValue, $activeToValue);
 
@@ -65,12 +71,17 @@ class UpdateSchedule extends Action implements HttpPostActionInterface
                 'entity_id' => $entityId,
                 'active_from' => $activeFromValue ?? '',
                 'active_to' => $activeToValue ?? '',
+                'window' => $this->window->judge($activeFromValue, $activeToValue, $this->intParam('store_id')),
+                'window_now' => $this->window->now($this->intParam('store_id')),
                 'message' => (string)__('Schedule updated successfully.'),
             ]);
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The schedule could not be changed. See the log for details.')
+                ),
             ]);
         }
     }

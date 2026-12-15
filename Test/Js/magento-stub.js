@@ -451,9 +451,32 @@ function translate(text) {
     return text;
 }
 
+function createDeferred() {
+    var pending = createAjax(),
+        xhr = pending.jquery.ajax({}),
+        request = pending.last();
+
+    xhr.resolve = function (result) {
+        request.resolve(result);
+
+        return xhr;
+    };
+    xhr.reject = function () {
+        request.reject();
+
+        return xhr;
+    };
+    xhr.promise = function () {
+        return xhr;
+    };
+
+    return xhr;
+}
+
 module.exports = {
     createComponentClass: createComponentClass,
     createRegistry: createRegistry,
     createAjax: createAjax,
+    createDeferred: createDeferred,
     translate: translate
 };

@@ -11,17 +11,21 @@ namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface as Override;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateDraftSaverInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\TemplateEditPublisherInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\NamesTheSignedInAuthor;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
+use Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindowInterface;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Backend\Model\Auth\Session as AuthSession;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
-use Magento\Framework\DataObject;
 
 class SaveDraft extends Action implements HttpPostActionInterface
 {
+    use NamesTheSignedInAuthor;
     use ReadsRequestParameters;
 
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
@@ -45,25 +49,34 @@ class SaveDraft extends Action implements HttpPostActionInterface
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param TemplateDraftSaverInterface $draftSaver
+     * @param TemplateEditPublisherInterface $editPublisher
      * @param AuthSession $authSession
+     * @param FailureWordingInterface $failureWording
+     * @param PublicationWindowInterface $window
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
         private readonly TemplateDraftSaverInterface $draftSaver,
-        private readonly AuthSession $authSession
+        private readonly TemplateEditPublisherInterface $editPublisher,
+        private readonly AuthSession $authSession,
+        private readonly FailureWordingInterface $failureWording,
+        private readonly PublicationWindowInterface $window
     ) {
         parent::__construct($context);
     }
 
     /**
-     * Save a template override as a draft
+     * Save a template override as a draft, or store and publish it when the request says publish_now
      *
      * @return Json
      */
     public function execute(): Json
     {
         $resultJson = $this->resultJsonFactory->create();
+        // Only publish_now publishes. A client that sends intent=publish publishes the row by id
+        // in a request of its own, so this request only stores the edit.
+        $publishing = $this->stringParam('publish_now') === '1';
 
         try {
             $templateIdentifier = $this->stringParam('template_identifier');
@@ -84,6 +97,10 @@ class SaveDraft extends Action implements HttpPostActionInterface
                 ]);
             }
 
+            if ($publishing) {
+                return $resultJson->setData($this->publishEdit($templateIdentifier, $templateContent, $entityId));
+            }
+
             $saved = $this->draftSaver->save(
                 $templateIdentifier,
                 $this->intParam('store_id'),
@@ -92,7 +109,7 @@ class SaveDraft extends Action implements HttpPostActionInterface
                 $entityId !== null ? (int)$entityId : null,
                 (bool)$this->getRequest()->getParam('force_new', false),
                 $this->stringParam('intent') === 'publish',
-                $this->author()
+                $this->authorIn($this->authSession)
             );
 
             return $resultJson->setData([
@@ -104,9 +121,52 @@ class SaveDraft extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    $publishing
+                        ? __('The template could not be published. See the log for details.')
+                        : __('The draft could not be saved. See the log for details.')
+                ),
             ]);
         }
+    }
+
+    /**
+     * Store the content and publish it in one change, and say what is live now
+     *
+     * @param string $templateIdentifier
+     * @param string $templateContent
+     * @param string|null $entityId
+     * @return array<string, mixed>
+     */
+    private function publishEdit(string $templateIdentifier, string $templateContent, ?string $entityId): array
+    {
+        $published = $this->editPublisher->publishEdit(
+            $templateIdentifier,
+            $this->intParam('store_id'),
+            $templateContent,
+            $this->presentFields(),
+            $entityId !== null ? (int)$entityId : null,
+            (bool)$this->getRequest()->getParam('force_new', false),
+            $this->optionalStringParam('version_comment'),
+            $this->authorIn($this->authSession)
+        );
+
+        return [
+            'success' => true,
+            'entity_id' => $published['entity_id'],
+            'forked' => $published['forked'],
+            'published' => true,
+            'is_active' => $published['is_active'],
+            // The editor sends both dates with every publication; an empty one is no date.
+            'window' => $this->window->judge(
+                $this->optionalStringParam(Override::ACTIVE_FROM),
+                $this->optionalStringParam(Override::ACTIVE_TO),
+                $this->intParam('store_id')
+            ),
+            'window_now' => $this->window->now($this->intParam('store_id')),
+            'message' => (string)__('Template published successfully.'),
+        ];
     }
 
     /**
@@ -127,24 +187,5 @@ class SaveDraft extends Action implements HttpPostActionInterface
         }
 
         return $fields;
-    }
-
-    /**
-     * The administrator making the change, if one is signed in
-     *
-     * @return array{id: int, name: string}|null
-     */
-    private function author(): ?array
-    {
-        $user = $this->authSession->getUser();
-
-        if (!$user instanceof DataObject) {
-            return null;
-        }
-
-        $id = $user->getData('user_id');
-        $name = $user->getData('username');
-
-        return is_numeric($id) && is_string($name) ? ['id' => (int)$id, 'name' => $name] : null;
     }
 }

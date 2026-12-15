@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateLoaderInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpGetActionInterface;
@@ -18,17 +20,21 @@ use Magento\Framework\Controller\Result\JsonFactory;
 
 class Load extends Action implements HttpGetActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param TemplateLoaderInterface $templateLoader
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplateLoaderInterface $templateLoader
+        private readonly TemplateLoaderInterface $templateLoader,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -41,13 +47,14 @@ class Load extends Action implements HttpGetActionInterface
     public function execute(): Json
     {
         $resultJson = $this->resultJsonFactory->create();
-        $identifier = (string)$this->getRequest()->getParam('template_identifier', '');
-        $storeId = (int)$this->getRequest()->getParam('store_id', 0);
-        $entityId = $this->getRequest()->getParam('entity_id')
-            ?? $this->getRequest()->getParam('draft_entity_id');
+        $identifier = $this->stringParam('template_identifier');
+        $storeId = $this->intParam('store_id');
+        // The draft's own name for the id is read only when the request leaves entity_id out.
+        $entityId = $this->optionalStringParam(
+            $this->getRequest()->getParam('entity_id') !== null ? 'entity_id' : 'draft_entity_id'
+        );
         $defaultOnly = (bool)$this->getRequest()->getParam('default_only', false);
-        $legacyIdRaw = $this->getRequest()->getParam('legacy_id');
-        $legacyId = $legacyIdRaw !== null && $legacyIdRaw !== '' ? (int)$legacyIdRaw : null;
+        $legacyId = $this->optionalStringParam('legacy_id');
 
         if ($identifier === '') {
             return $resultJson->setData([
@@ -60,9 +67,9 @@ class Load extends Action implements HttpGetActionInterface
             $templateData = $this->templateLoader->loadTemplate(
                 $identifier,
                 $storeId,
-                $defaultOnly ? null : ($entityId !== null && $entityId !== '' ? (int)$entityId : null),
+                $defaultOnly || $entityId === null ? null : (int)$entityId,
                 $defaultOnly,
-                $defaultOnly ? null : $legacyId
+                $defaultOnly || $legacyId === null ? null : (int)$legacyId
             );
 
             return $resultJson->setData([
@@ -72,7 +79,10 @@ class Load extends Action implements HttpGetActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The template could not be loaded. See the log for details.')
+                ),
             ]);
         }
     }

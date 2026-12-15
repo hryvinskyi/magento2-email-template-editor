@@ -13,12 +13,15 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface as Overrid
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateDraftSaverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\PublicationScopeLockInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\TransactionInterface;
+use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\Stdlib\DateTime\DateTime;
 
 class TemplateDraftSaver implements TemplateDraftSaverInterface
 {
     /**
-     * Fields a draft takes over from the published override it is forked from
+     * Fields a draft takes over from the override it is forked from
      */
     private const FORKED_FIELDS = [
         Override::TEMPLATE_SUBJECT,
@@ -35,18 +38,80 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
      * @param TemplateOverrideRepositoryInterface $overrideRepository
      * @param TemplateOverrideInterfaceFactory $overrideFactory
      * @param DateTime $dateTime
+     * @param TransactionInterface $transaction
+     * @param PublicationScopeLockInterface $scopeLock
      */
     public function __construct(
         private readonly TemplateOverrideRepositoryInterface $overrideRepository,
         private readonly TemplateOverrideInterfaceFactory $overrideFactory,
-        private readonly DateTime $dateTime
+        private readonly DateTime $dateTime,
+        private readonly TransactionInterface $transaction,
+        private readonly PublicationScopeLockInterface $scopeLock
     ) {
     }
 
     /**
      * @inheritDoc
+     *
+     * The template and store saved into, and those of the override the save starts from, are
+     * locked before any row is read, as a publication locks them. A publication that commits
+     * while the save waits is then read as published, so the save never writes back the status
+     * the row had before. The target store is locked first, the same order a live edit takes.
      */
     public function save(
+        string $templateIdentifier,
+        int $storeId,
+        string $templateContent,
+        array $fields,
+        ?int $entityId,
+        bool $forceNew,
+        bool $publishIntent,
+        ?array $author
+    ): array {
+        return $this->transaction->run(function () use (
+            $templateIdentifier,
+            $storeId,
+            $templateContent,
+            $fields,
+            $entityId,
+            $forceNew,
+            $publishIntent,
+            $author
+        ): array {
+            $this->scopeLock->lockScope($templateIdentifier, $storeId);
+
+            if ($entityId !== null && !$forceNew) {
+                $this->scopeLock->lockScopeOf($entityId);
+            }
+
+            return $this->saveLocked(
+                $templateIdentifier,
+                $storeId,
+                $templateContent,
+                $fields,
+                $entityId,
+                $forceNew,
+                $publishIntent,
+                $author
+            );
+        });
+    }
+
+    /**
+     * Save into a template and store this transaction has locked
+     *
+     * @param string $templateIdentifier
+     * @param int $storeId
+     * @param string $templateContent
+     * @param array<string,string> $fields
+     * @param int|null $entityId
+     * @param bool $forceNew
+     * @param bool $publishIntent
+     * @param array{id:int,name:string}|null $author
+     * @return array{entity_id:int,forked:bool}
+     * @throws NoSuchEntityException
+     */
+    private function saveLocked(
         string $templateIdentifier,
         int $storeId,
         string $templateContent,
@@ -62,17 +127,24 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
             $draft = $this->newDraft($templateIdentifier, $storeId);
         } elseif ($entityId !== null) {
             $draft = $this->overrideRepository->getById($entityId);
+            $sourceStoreId = $draft->getStoreId();
+            $inherited = $sourceStoreId !== $storeId;
 
-            if ($draft->getStatus() === Override::STATUS_PUBLISHED && !$publishIntent) {
-                $published = $draft;
-                $draft = $this->workingDraft(
-                    $published->getTemplateIdentifier() ?? $templateIdentifier,
-                    $published->getStoreId()
-                );
+            if ($draft->getTemplateIdentifier() !== $templateIdentifier || ($inherited && $sourceStoreId !== 0)) {
+                throw new NoSuchEntityException(__('Template override with ID "%1" does not exist.', $entityId));
+            }
+
+            $status = $draft->getStatus();
+            $canSaveInPlace = $status === Override::STATUS_DRAFT
+                || ($status === Override::STATUS_PUBLISHED && $publishIntent);
+
+            if ($inherited || !$canSaveInPlace) {
+                $source = $draft;
+                $draft = $this->workingDraft($templateIdentifier, $storeId);
                 $forked = true;
 
                 if ($draft->getEntityId() === null) {
-                    $fields += $this->snapshot($published);
+                    $fields += $this->snapshot($source);
                 }
             }
         } else {
@@ -121,22 +193,22 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
     }
 
     /**
-     * The fields of a published override a new draft forked from it starts with
+     * The fields a new draft inherits from its source override
      *
-     * @param Override $published
+     * @param Override $source
      * @return array<string,string>
      */
-    private function snapshot(Override $published): array
+    private function snapshot(Override $source): array
     {
         $values = [
-            Override::TEMPLATE_SUBJECT => $published->getTemplateSubject(),
-            Override::CUSTOM_CSS => $published->getCustomCss(),
-            Override::TAILWIND_CSS => $published->getTailwindCss(),
-            Override::THEME_ID => $published->getThemeId(),
-            Override::ACTIVE_FROM => $published->getActiveFrom(),
-            Override::ACTIVE_TO => $published->getActiveTo(),
-            Override::SAMPLE_PROVIDER_CODE => $published->getSampleProviderCode(),
-            Override::CUSTOM_VARIABLES => $published->getCustomVariables(),
+            Override::TEMPLATE_SUBJECT => $source->getTemplateSubject(),
+            Override::CUSTOM_CSS => $source->getCustomCss(),
+            Override::TAILWIND_CSS => $source->getTailwindCss(),
+            Override::THEME_ID => $source->getThemeId(),
+            Override::ACTIVE_FROM => $source->getActiveFrom(),
+            Override::ACTIVE_TO => $source->getActiveTo(),
+            Override::SAMPLE_PROVIDER_CODE => $source->getSampleProviderCode(),
+            Override::CUSTOM_VARIABLES => $source->getCustomVariables(),
         ];
 
         $snapshot = [];

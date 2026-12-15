@@ -10,16 +10,17 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Model;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateVersionInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\ScheduleConflictDetectorInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplatePublisherInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateVersionRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\PublicationScopeLockInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\TransactionInterface;
 use Magento\Backend\Model\Auth\Session as AuthSession;
+use Magento\Framework\DataObject;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Stdlib\DateTime\DateTime;
-use Psr\Log\LoggerInterface;
 
 class TemplatePublisher implements TemplatePublisherInterface
 {
@@ -27,28 +28,49 @@ class TemplatePublisher implements TemplatePublisherInterface
      * @param TemplateOverrideRepositoryInterface $overrideRepository
      * @param TemplateVersionRepositoryInterface $versionRepository
      * @param TemplateVersionInterfaceFactory $versionFactory
-     * @param TemplateOverrideInterfaceFactory $overrideFactory
      * @param ScheduleConflictDetectorInterface $scheduleConflictDetector
      * @param AuthSession $authSession
      * @param DateTime $dateTime
-     * @param LoggerInterface $logger
+     * @param TransactionInterface $transaction
+     * @param PublicationScopeLockInterface $scopeLock
      */
     public function __construct(
         private readonly TemplateOverrideRepositoryInterface $overrideRepository,
         private readonly TemplateVersionRepositoryInterface $versionRepository,
         private readonly TemplateVersionInterfaceFactory $versionFactory,
-        private readonly TemplateOverrideInterfaceFactory $overrideFactory,
         private readonly ScheduleConflictDetectorInterface $scheduleConflictDetector,
         private readonly AuthSession $authSession,
         private readonly DateTime $dateTime,
-        private readonly LoggerInterface $logger
+        private readonly TransactionInterface $transaction,
+        private readonly PublicationScopeLockInterface $scopeLock
     ) {
     }
 
     /**
-     * {@inheritDoc}
+     * @inheritDoc
+     *
+     * The publication and its version are stored together or not at all, and the template and
+     * store are locked before anything is read, so that no two publications there count the
+     * same version number.
      */
     public function publish(int $overrideId, ?string $versionComment = null): int
+    {
+        return $this->transaction->run(function () use ($overrideId, $versionComment): int {
+            $this->scopeLock->lockScopeOf($overrideId);
+
+            return $this->publishLocked($overrideId, $versionComment);
+        });
+    }
+
+    /**
+     * Publish an override whose template and store this transaction has locked
+     *
+     * @param int $overrideId
+     * @param string|null $versionComment
+     * @return int
+     * @throws LocalizedException
+     */
+    private function publishLocked(int $overrideId, ?string $versionComment): int
     {
         $draft = $this->overrideRepository->getById($overrideId);
 
@@ -76,7 +98,7 @@ class TemplatePublisher implements TemplatePublisherInterface
     }
 
     /**
-     * {@inheritDoc}
+     * @inheritDoc
      */
     public function schedulePublish(
         int $overrideId,
@@ -87,7 +109,7 @@ class TemplatePublisher implements TemplatePublisherInterface
     ): void {
         $override = $this->overrideRepository->getById($overrideId);
 
-        $identifier = $override->getTemplateIdentifier();
+        $identifier = $this->templateOf($override);
         $storeId = $override->getStoreId();
 
         $conflicts = $this->scheduleConflictDetector->detect(
@@ -165,7 +187,7 @@ class TemplatePublisher implements TemplatePublisherInterface
     private function handleImmediatePublish(TemplateOverrideInterface $draft): void
     {
         $existing = $this->overrideRepository->getUndatedPublishedRegardlessOfState(
-            $draft->getTemplateIdentifier(),
+            $this->templateOf($draft),
             $draft->getStoreId()
         );
 
@@ -193,7 +215,7 @@ class TemplatePublisher implements TemplatePublisherInterface
         }
 
         $conflicts = $this->scheduleConflictDetector->detect(
-            $draft->getTemplateIdentifier(),
+            $this->templateOf($draft),
             $draft->getStoreId(),
             $activeFrom,
             $activeTo,
@@ -213,67 +235,41 @@ class TemplatePublisher implements TemplatePublisherInterface
     }
 
     /**
-     * Copy all content fields from one override to another
-     *
-     * @param TemplateOverrideInterface $source
-     * @param TemplateOverrideInterface $target
-     * @return void
-     */
-    private function copyContentFields(
-        TemplateOverrideInterface $source,
-        TemplateOverrideInterface $target
-    ): void {
-        $target->setTemplateContent($source->getTemplateContent() ?? '');
-        $target->setTemplateSubject($source->getTemplateSubject());
-        $target->setCustomCss($source->getCustomCss());
-        $target->setTailwindCss($source->getTailwindCss());
-        $target->setThemeId($source->getThemeId());
-        $target->setActiveFrom($source->getActiveFrom());
-        $target->setActiveTo($source->getActiveTo());
-        $target->setDraftName($source->getDraftName());
-    }
-
-    /**
      * Create a version snapshot record for the published template
+     *
+     * A version that cannot be saved fails the publication, so the published content is never
+     * stored without the version that records it.
      *
      * @param TemplateOverrideInterface $override
      * @param string|null $versionComment
      * @return void
+     * @throws \Magento\Framework\Exception\CouldNotSaveException
      */
     private function createVersionRecord(TemplateOverrideInterface $override, ?string $versionComment): void
     {
-        try {
-            $identifier = $override->getTemplateIdentifier();
-            $storeId = $override->getStoreId();
-            $nextVersion = $this->versionRepository->getNextVersionNumber($identifier, $storeId);
+        $identifier = $this->templateOf($override);
+        $storeId = $override->getStoreId();
+        $adminUser = $this->authSession->getUser();
 
-            $adminUser = $this->authSession->getUser();
+        $version = $this->versionFactory->create();
+        $version->setTemplateIdentifier($identifier);
+        $version->setVersionNumber($this->versionRepository->getNextVersionNumber($identifier, $storeId));
+        $version->setTemplateContent($override->getTemplateContent() ?? '');
+        $version->setTemplateSubject($override->getTemplateSubject());
+        $version->setCustomCss($override->getCustomCss());
+        $version->setTailwindCss($override->getTailwindCss());
+        $version->setThemeId($override->getThemeId());
+        $version->setStoreId($storeId);
+        $version->setVersionComment($versionComment);
+        $version->setAdminUserId($adminUser ? $this->userId($adminUser) : null);
+        $version->setAdminUsername($adminUser ? $adminUser->getUserName() : null);
+        $version->setPublishedAt($this->dateTime->gmtDate());
 
-            $version = $this->versionFactory->create();
-            $version->setTemplateIdentifier($identifier);
-            $version->setVersionNumber($nextVersion);
-            $version->setTemplateContent($override->getTemplateContent() ?? '');
-            $version->setTemplateSubject($override->getTemplateSubject());
-            $version->setCustomCss($override->getCustomCss());
-            $version->setTailwindCss($override->getTailwindCss());
-            $version->setThemeId($override->getThemeId());
-            $version->setStoreId($storeId);
-            $version->setVersionComment($versionComment);
-            $version->setAdminUserId($adminUser ? (int)$adminUser->getId() : null);
-            $version->setAdminUsername($adminUser ? $adminUser->getUserName() : null);
-            $version->setPublishedAt($this->dateTime->gmtDate());
-
-            $this->versionRepository->save($version);
-        } catch (\Exception $e) {
-            $this->logger->error(
-                'Failed to create version record for template "' . $override->getTemplateIdentifier() . '": '
-                . $e->getMessage()
-            );
-        }
+        $this->versionRepository->save($version);
     }
 
     /**
-     * {@inheritDoc}
+     * @inheritDoc
      */
     public function updateSchedule(int $overrideId, ?string $activeFrom, ?string $activeTo): void
     {
@@ -290,7 +286,7 @@ class TemplatePublisher implements TemplatePublisherInterface
         }
 
         $isBecomingImmediate = empty($activeFrom) && empty($activeTo);
-        $identifier = $override->getTemplateIdentifier();
+        $identifier = $this->templateOf($override);
         $storeId = $override->getStoreId();
 
         if ($isBecomingImmediate) {
@@ -349,10 +345,41 @@ class TemplatePublisher implements TemplatePublisherInterface
         $adminUser = $this->authSession->getUser();
 
         if ($adminUser !== null) {
-            $override->setLastEditedByUserId((int)$adminUser->getId());
+            $override->setLastEditedByUserId($this->userId($adminUser));
             $override->setLastEditedByUsername($adminUser->getUserName());
         }
 
         $override->setLastEditedAt($this->dateTime->gmtDate());
+    }
+
+    /**
+     * The email template an override changes
+     *
+     * @param TemplateOverrideInterface $override
+     * @return string
+     * @throws LocalizedException When the override names none
+     */
+    private function templateOf(TemplateOverrideInterface $override): string
+    {
+        $identifier = $override->getTemplateIdentifier();
+
+        if ($identifier === null || $identifier === '') {
+            throw new LocalizedException(__('The override names no email template.'));
+        }
+
+        return $identifier;
+    }
+
+    /**
+     * The id of an administrator's account, 0 when it carries none
+     *
+     * @param DataObject $user
+     * @return int
+     */
+    private function userId(DataObject $user): int
+    {
+        $id = $user->getData('user_id');
+
+        return is_numeric($id) ? (int)$id : 0;
     }
 }

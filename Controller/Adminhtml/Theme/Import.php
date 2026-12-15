@@ -12,14 +12,20 @@ namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Theme;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\ThemeInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeJsonValidatorInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
+use Magento\Framework\App\Request\Http;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
+use Magento\Framework\Filesystem\Io\File;
 
 class Import extends Action implements HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::themes';
 
     /**
@@ -28,13 +34,17 @@ class Import extends Action implements HttpPostActionInterface
      * @param ThemeRepositoryInterface $themeRepository
      * @param ThemeInterfaceFactory $themeFactory
      * @param ThemeJsonValidatorInterface $themeJsonValidator
+     * @param FailureWordingInterface $failureWording
+     * @param File $file
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
         private readonly ThemeRepositoryInterface $themeRepository,
         private readonly ThemeInterfaceFactory $themeFactory,
-        private readonly ThemeJsonValidatorInterface $themeJsonValidator
+        private readonly ThemeJsonValidatorInterface $themeJsonValidator,
+        private readonly FailureWordingInterface $failureWording,
+        private readonly File $file
     ) {
         parent::__construct($context);
     }
@@ -49,25 +59,25 @@ class Import extends Action implements HttpPostActionInterface
         $resultJson = $this->resultJsonFactory->create();
 
         try {
-            $files = $this->getRequest()->getFiles('import_file');
+            $upload = $this->upload();
 
-            if (!$files || !isset($files['tmp_name']) || !$files['tmp_name']) {
+            if ($upload === null) {
                 return $resultJson->setData([
                     'success' => false,
                     'message' => (string)__('No file was uploaded.'),
                 ]);
             }
 
-            $content = file_get_contents($files['tmp_name']);
+            $content = $this->file->read($upload['path']);
 
-            if ($content === false) {
+            if (!is_string($content)) {
                 return $resultJson->setData([
                     'success' => false,
                     'message' => (string)__('Failed to read uploaded file.'),
                 ]);
             }
 
-            $themeCss = (string)$content;
+            $themeCss = $content;
 
             if (!$this->themeJsonValidator->validate($themeCss)) {
                 $errors = $this->themeJsonValidator->getErrors();
@@ -83,13 +93,16 @@ class Import extends Action implements HttpPostActionInterface
             $themeName = 'Imported Theme';
             if (str_starts_with(ltrim($themeCss), '{')) {
                 $importData = json_decode($themeCss, true);
-                if (is_array($importData) && !empty($importData['name'])) {
-                    $themeName = (string)$importData['name'];
+                $importedName = is_array($importData) ? ($importData['name'] ?? null) : null;
+                if (is_string($importedName) && $importedName !== '') {
+                    $themeName = $importedName;
                 }
-            } elseif (!empty($files['name'])) {
-                $themeName = pathinfo((string)$files['name'], PATHINFO_FILENAME);
+            } elseif ($upload['name'] !== '') {
+                $pathInfo = $this->file->getPathInfo($upload['name']);
+                $fileName = is_array($pathInfo) ? ($pathInfo['filename'] ?? null) : null;
+                $themeName = is_string($fileName) && $fileName !== '' ? $fileName : $themeName;
             }
-            $storeId = (int)$this->getRequest()->getParam('store_id', 0);
+            $storeId = $this->intParam('store_id');
 
             $theme = $this->themeFactory->create();
             $theme->setName($themeName);
@@ -105,8 +118,32 @@ class Import extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The theme could not be imported. See the log for details.')
+                ),
             ]);
         }
+    }
+
+    /**
+     * The uploaded theme file: where the upload put it and the name it was uploaded under
+     *
+     * @return array{path: string, name: string}|null
+     */
+    private function upload(): ?array
+    {
+        $request = $this->getRequest();
+        $file = $request instanceof Http ? $request->getFiles('import_file') : null;
+
+        if (!is_array($file) || !isset($file['tmp_name']) || !is_string($file['tmp_name'])
+            || $file['tmp_name'] === ''
+        ) {
+            return null;
+        }
+
+        $name = $file['name'] ?? '';
+
+        return ['path' => $file['tmp_name'], 'name' => is_string($name) ? $name : ''];
     }
 }

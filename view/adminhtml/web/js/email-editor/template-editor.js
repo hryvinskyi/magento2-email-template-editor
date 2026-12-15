@@ -21,7 +21,8 @@ define([
             editor: null,
             _decorator: null,
             _lineWrapping: false,
-            _readOnly: false
+            _readOnly: false,
+            _pendingValue: ''
         },
 
         /**
@@ -61,6 +62,7 @@ define([
                 'Hryvinskyi_ConfigurationFields/js/codemirror/addon/edit/matchbrackets'
             ], function (CodeMirror) {
                 self.editor = CodeMirror(element, {
+                    value: self._pendingValue,
                     mode: 'htmlmixed',
                     theme: 'default',
                     lineNumbers: true,
@@ -70,6 +72,7 @@ define([
                     readOnly: self._readOnly,
                     gutters: ['CodeMirror-linenumbers', 'CodeMirror-foldgutter']
                 });
+                self._pendingValue = '';
 
                 self.editor.on('change', function () {
                     self.onContentChange();
@@ -129,7 +132,7 @@ define([
          * @return {string}
          */
         getValue: function () {
-            return this.editor ? this.editor.getValue() : '';
+            return this.editor ? this.editor.getValue() : this._pendingValue;
         },
 
         /**
@@ -140,6 +143,8 @@ define([
         setValue: function (value) {
             if (this.editor) {
                 this.editor.setValue(value || '');
+            } else {
+                this._pendingValue = value || '';
             }
 
             // The document was replaced rather than typed into, so there is no pause in the typing

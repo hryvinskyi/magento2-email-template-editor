@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Theme;
 
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
@@ -18,17 +20,21 @@ use Magento\Framework\Controller\Result\JsonFactory;
 
 class Delete extends Action implements HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::themes';
 
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param ThemeRepositoryInterface $themeRepository
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly ThemeRepositoryInterface $themeRepository
+        private readonly ThemeRepositoryInterface $themeRepository,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -41,7 +47,7 @@ class Delete extends Action implements HttpPostActionInterface
     public function execute(): Json
     {
         $resultJson = $this->resultJsonFactory->create();
-        $themeId = (int)$this->getRequest()->getParam('theme_id', 0);
+        $themeId = $this->intParam('theme_id');
 
         if (!$themeId) {
             return $resultJson->setData([
@@ -69,7 +75,10 @@ class Delete extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The theme could not be deleted. See the log for details.')
+                ),
             ]);
         }
     }

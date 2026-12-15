@@ -19,14 +19,16 @@ use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\UtilityCssGeneratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\Color\ColorMixer;
 use Hryvinskyi\EmailTemplateEditor\Model\Color\ColorParser;
-use Hryvinskyi\EmailTemplateEditor\Model\Css\CssStructureParser;
-use Hryvinskyi\EmailTemplateEditor\Model\Css\CssSyntaxScanner;
-use Hryvinskyi\EmailTemplateEditor\Model\Css\EmailStylesheetCollector;
 use Hryvinskyi\EmailTemplateEditor\Model\CssColorConverter;
 use Hryvinskyi\EmailTemplateEditor\Model\CssImportantPromoter;
 use Hryvinskyi\EmailTemplateEditor\Model\CssInliner;
 use Hryvinskyi\EmailTemplateEditor\Model\CssLayerFlattener;
 use Hryvinskyi\EmailTemplateEditor\Model\CssVariableResolver;
+use Hryvinskyi\EmailTemplateEditor\Model\Css\CssStructureParser;
+use Hryvinskyi\EmailTemplateEditor\Model\Css\CssSyntaxScanner;
+use Hryvinskyi\EmailTemplateEditor\Model\Css\EmailStylesheetCollector;
+use Hryvinskyi\EmailTemplateEditor\Model\LivePublicationResolver;
+use Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindow;
 use Hryvinskyi\EmailTemplateEditor\Plugin\EmailTemplatePlugin;
 use Magento\Email\Model\AbstractTemplate;
 use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
@@ -455,8 +457,8 @@ class EmailTemplatePluginTest extends TestCase
 
     public function testTheWindowIsMeasuredInTheStoreTimezoneNotTheServerClock(): void
     {
-        // A window that closed one minute before the store's "now" but would still be open on a
-        // clock running a couple of hours behind it.
+        // A window that closed one minute before the store view's "now" but is still open on the
+        // default scope's clock, three hours behind it.
         $this->candidates = $this->group([
             $this->override(1, self::TEMPLATE_ID, 0, 'expired', self::WINDOW_OPEN_FROM, '2026-07-28 11:59:00'),
         ]);
@@ -882,12 +884,16 @@ class EmailTemplatePluginTest extends TestCase
         StoreManagerInterface $storeManager,
         CssInlinerInterface $inliner
     ): EmailTemplatePlugin {
+        // The store view's clock reads NOW; the default scope's runs three hours behind it.
         $timezone = $this->createMock(TimezoneInterface::class);
-        $timezone->method('date')->willReturn(new \DateTime(self::NOW));
+        $timezone->method('scopeDate')->willReturnCallback(
+            static fn (mixed $scope = null, mixed $date = null, bool $includeTime = false): \DateTime =>
+                new \DateTime($scope === self::STORE_ID && $includeTime ? self::NOW : '2026-07-28 09:00:00')
+        );
 
         return new EmailTemplatePlugin(
             $this->config,
-            $this->overrideRepository,
+            new LivePublicationResolver($this->overrideRepository, new PublicationWindow($timezone)),
             $this->themeRepository,
             $this->createMock(UtilityCssGeneratorInterface::class),
             $inliner,
@@ -895,8 +901,7 @@ class EmailTemplatePluginTest extends TestCase
             $this->logger,
             $this->pluginBypassFlag,
             $this->editorContextFlag,
-            $this->stylesheets,
-            $timezone
+            $this->stylesheets
         );
     }
 

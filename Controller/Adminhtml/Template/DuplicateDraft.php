@@ -12,15 +12,23 @@ namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\NamesTheSignedInAuthor;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Backend\Model\Auth\Session as AuthSession;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
+use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Framework\Stdlib\DateTime\DateTime;
 
 class DuplicateDraft extends Action implements HttpPostActionInterface
 {
+    use NamesTheSignedInAuthor;
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
@@ -29,13 +37,17 @@ class DuplicateDraft extends Action implements HttpPostActionInterface
      * @param TemplateOverrideRepositoryInterface $overrideRepository
      * @param TemplateOverrideInterfaceFactory $overrideFactory
      * @param AuthSession $authSession
+     * @param FailureWordingInterface $failureWording
+     * @param DateTime $dateTime
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
         private readonly TemplateOverrideRepositoryInterface $overrideRepository,
         private readonly TemplateOverrideInterfaceFactory $overrideFactory,
-        private readonly AuthSession $authSession
+        private readonly AuthSession $authSession,
+        private readonly FailureWordingInterface $failureWording,
+        private readonly DateTime $dateTime
     ) {
         parent::__construct($context);
     }
@@ -48,7 +60,7 @@ class DuplicateDraft extends Action implements HttpPostActionInterface
     public function execute(): Json
     {
         $resultJson = $this->resultJsonFactory->create();
-        $entityId = (int)$this->getRequest()->getParam('entity_id', 0);
+        $entityId = $this->intParam('entity_id');
 
         if ($entityId === 0) {
             return $resultJson->setData([
@@ -59,9 +71,15 @@ class DuplicateDraft extends Action implements HttpPostActionInterface
 
         try {
             $source = $this->overrideRepository->getById($entityId);
+            $identifier = $source->getTemplateIdentifier();
+
+            if ($identifier === null) {
+                // A stored row always names its template; one that does not was never stored.
+                throw new NoSuchEntityException(__('Template override with ID "%1" does not exist.', $entityId));
+            }
 
             $clone = $this->overrideFactory->create();
-            $clone->setTemplateIdentifier($source->getTemplateIdentifier());
+            $clone->setTemplateIdentifier($identifier);
             $clone->setStoreId($source->getStoreId());
             $clone->setStatus(TemplateOverrideInterface::STATUS_DRAFT);
             $clone->setTemplateContent($source->getTemplateContent() ?? '');
@@ -71,16 +89,16 @@ class DuplicateDraft extends Action implements HttpPostActionInterface
             $clone->setThemeId($source->getThemeId());
             $clone->setDraftName(($source->getDraftName() ?? 'Draft') . ' (copy)');
 
-            $adminUser = $this->authSession->getUser();
+            $author = $this->authorIn($this->authSession);
 
-            if ($adminUser !== null) {
-                $clone->setCreatedByUserId((int)$adminUser->getId());
-                $clone->setCreatedByUsername((string)$adminUser->getUserName());
-                $clone->setLastEditedByUserId((int)$adminUser->getId());
-                $clone->setLastEditedByUsername((string)$adminUser->getUserName());
+            if ($author !== null) {
+                $clone->setCreatedByUserId($author['id']);
+                $clone->setCreatedByUsername($author['name']);
+                $clone->setLastEditedByUserId($author['id']);
+                $clone->setLastEditedByUsername($author['name']);
             }
 
-            $clone->setLastEditedAt((new \DateTime())->format('Y-m-d H:i:s'));
+            $clone->setLastEditedAt($this->dateTime->gmtDate());
             $this->overrideRepository->save($clone);
 
             return $resultJson->setData([
@@ -91,7 +109,10 @@ class DuplicateDraft extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The draft could not be duplicated. See the log for details.')
+                ),
             ]);
         }
     }

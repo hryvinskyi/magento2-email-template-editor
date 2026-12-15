@@ -10,26 +10,31 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Theme;
 
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeWriterInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
-use Magento\Framework\Exception\LocalizedException;
 
 class Save extends Action implements HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::themes';
 
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param ThemeWriterInterface $themeWriter
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly ThemeWriterInterface $themeWriter
+        private readonly ThemeWriterInterface $themeWriter,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -47,10 +52,10 @@ class Save extends Action implements HttpPostActionInterface
         $resultJson = $this->resultJsonFactory->create();
 
         try {
-            $themeId = (int)$this->getRequest()->getParam('theme_id', 0);
-            $name = (string)$this->getRequest()->getParam('name', '');
-            $themeCss = (string)$this->getRequest()->getParam('theme_css', '');
-            $storeId = (int)$this->getRequest()->getParam('store_id', 0);
+            $themeId = $this->intParam('theme_id');
+            $name = $this->stringParam('name');
+            $themeCss = $this->stringParam('theme_css');
+            $storeId = $this->intParam('store_id');
 
             $theme = $themeId
                 ? $this->themeWriter->updateContent($themeId, $themeCss, $name)
@@ -67,12 +72,13 @@ class Save extends Action implements HttpPostActionInterface
                 ],
                 'message' => (string)__('Theme saved successfully.'),
             ]);
-        } catch (LocalizedException $e) {
-            // Rejected input, an unknown theme id and a failed save all arrive here already phrased
-            // for the admin.
-            return $this->errorResponse($resultJson, $e->getMessage());
         } catch (\Exception $e) {
-            return $this->errorResponse($resultJson, $e->getMessage());
+            // A refusal arrives already phrased for the admin and is passed on; a failed save is
+            // logged behind a plain message.
+            return $this->errorResponse(
+                $resultJson,
+                $this->failureWording->explain($e, __('The theme could not be saved. See the log for details.'))
+            );
         }
     }
 

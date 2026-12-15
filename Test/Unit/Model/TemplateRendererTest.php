@@ -19,6 +19,7 @@ use Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewPlaceholder;
 use Hryvinskyi\EmailTemplateEditor\Model\Preview\SurroundingTemplatesFrame;
 use Hryvinskyi\EmailTemplateEditor\Model\Preview\TemplatePreviewFramer;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateRenderer;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\RenderingTemplate;
 use Magento\Email\Model\Template;
 use Magento\Email\Model\TemplateFactory;
 use Magento\Framework\App\State;
@@ -76,7 +77,7 @@ class TemplateRendererTest extends TestCase
      */
     protected function setUp(): void
     {
-        $template = $this->createMock(Template::class);
+        $template = $this->createMock(RenderingTemplate::class);
         $this->template = $template;
         $template->method('setTemplateText')->willReturnCallback(
             function (string $text) use ($template): Template {

@@ -12,9 +12,12 @@ namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface as Override;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\PublicationScopeLockInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\TransactionInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateDraftSaver;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride as TemplateOverrideResource;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateOverride;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Model\Context;
 use Magento\Framework\Registry;
 use Magento\Framework\Stdlib\DateTime\DateTime;
@@ -38,6 +41,13 @@ class TemplateDraftSaverTest extends TestCase
     private array $rows = [];
 
     /**
+     * What the save did, in order: its transaction, its locks and its reads of a stored row
+     *
+     * @var string[]
+     */
+    private array $steps = [];
+
+    /**
      * Saver under test
      *
      * @var TemplateDraftSaver
@@ -50,7 +60,13 @@ class TemplateDraftSaverTest extends TestCase
     protected function setUp(): void
     {
         $repository = $this->createMock(TemplateOverrideRepositoryInterface::class);
-        $repository->method('getById')->willReturnCallback(fn (int $id): Override => $this->rows[$id]);
+        $repository->method('getById')->willReturnCallback(
+            function (int $id): Override {
+                $this->steps[] = 'read ' . $id;
+
+                return $this->rows[$id];
+            }
+        );
         $repository->method('getDraft')->willReturnCallback(
             function (string $identifier, int $storeId): ?Override {
                 foreach ($this->rows as $row) {
@@ -82,7 +98,29 @@ class TemplateDraftSaverTest extends TestCase
         $dateTime = $this->createMock(DateTime::class);
         $dateTime->method('gmtDate')->willReturn('2026-10-13 10:00:00');
 
-        $this->saver = new TemplateDraftSaver($repository, $factory, $dateTime);
+        $transaction = $this->createMock(TransactionInterface::class);
+        $transaction->method('run')->willReturnCallback(
+            function (callable $work): mixed {
+                $this->steps[] = 'begin';
+                $result = $work();
+                $this->steps[] = 'commit';
+
+                return $result;
+            }
+        );
+        $scopeLock = $this->createMock(PublicationScopeLockInterface::class);
+        $scopeLock->method('lockScope')->willReturnCallback(
+            function (string $identifier, int $storeId): void {
+                $this->steps[] = 'lock ' . $identifier . ' in ' . $storeId;
+            }
+        );
+        $scopeLock->method('lockScopeOf')->willReturnCallback(
+            function (int $overrideId): void {
+                $this->steps[] = 'lock scope of ' . $overrideId;
+            }
+        );
+
+        $this->saver = new TemplateDraftSaver($repository, $factory, $dateTime, $transaction, $scopeLock);
     }
 
     /**
@@ -180,17 +218,116 @@ class TemplateDraftSaverTest extends TestCase
     }
 
     /**
-     * A scheduled override is not live, so it is edited where it is
+     * A save of an open override locks before it reads the row it decides about
+     *
+     * A publication of the same template and store may commit while the save waits. Reading the
+     * row only after the lock is what keeps the save from writing back the status the row had
+     * before that publication, which would turn the new publication back into a draft.
      *
      * @return void
      */
-    public function testAScheduledOverrideIsEditedInPlace(): void
+    public function testASaveOfAnOpenOverrideLocksBeforeItReadsTheRow(): void
+    {
+        $this->stored(5, Override::STATUS_DRAFT, ['template_content' => '<p>draft</p>']);
+
+        $this->saver->save(self::TEMPLATE, self::STORE, '<p>edit</p>', [], 5, false, false, null);
+
+        self::assertSame(
+            ['begin', 'lock ' . self::TEMPLATE . ' in ' . self::STORE, 'lock scope of 5', 'read 5', 'commit'],
+            $this->steps
+        );
+    }
+
+    /**
+     * @dataProvider scheduledSaveIntents
+     *
+     * @param bool $publishIntent
+     * @return void
+     */
+    public function testAnEditAimedAtAScheduledOverrideLeavesItUntouched(bool $publishIntent): void
     {
         $this->stored(6, Override::STATUS_SCHEDULED, ['template_content' => '<p>later</p>']);
 
+        $result = $this->saver->save(self::TEMPLATE, self::STORE, '<p>edit</p>', [], 6, false, $publishIntent, null);
+
+        self::assertSame('<p>later</p>', $this->rows[6]->getTemplateContent());
+        self::assertTrue($result['forked']);
+        self::assertSame(Override::STATUS_DRAFT, $this->rows[$result['entity_id']]->getStatus());
+        self::assertSame('<p>edit</p>', $this->rows[$result['entity_id']]->getTemplateContent());
+    }
+
+    /**
+     * @return array<string, array{bool}>
+     */
+    public static function scheduledSaveIntents(): array
+    {
+        return [
+            'draft save' => [false],
+            'save before publish' => [true],
+        ];
+    }
+
+    public function testAnInheritedGlobalDraftSeedsADraftInTheSelectedStore(): void
+    {
+        $this->stored(6, Override::STATUS_DRAFT, [
+            Override::STORE_ID => 0,
+            Override::TEMPLATE_CONTENT => '<p>global</p>',
+            Override::TEMPLATE_SUBJECT => 'Inherited subject',
+        ]);
+
         $result = $this->saver->save(self::TEMPLATE, self::STORE, '<p>edit</p>', [], 6, false, false, null);
 
-        self::assertSame(['entity_id' => 6, 'forked' => false], $result);
+        self::assertSame('<p>global</p>', $this->rows[6]->getTemplateContent());
+        self::assertTrue($result['forked']);
+        $draft = $this->rows[$result['entity_id']];
+        self::assertSame(self::STORE, $draft->getStoreId());
+        self::assertSame(Override::STATUS_DRAFT, $draft->getStatus());
+        self::assertSame('<p>edit</p>', $draft->getTemplateContent());
+        self::assertSame('Inherited subject', $draft->getTemplateSubject());
+    }
+
+    public function testPublishingInAStoreDoesNotTargetTheInheritedPublishedOverride(): void
+    {
+        $this->stored(6, Override::STATUS_PUBLISHED, [
+            Override::STORE_ID => 0,
+            Override::TEMPLATE_CONTENT => '<p>global</p>',
+        ]);
+        $this->stored(9, Override::STATUS_DRAFT, [Override::TEMPLATE_CONTENT => '<p>draft</p>']);
+
+        $result = $this->saver->save(self::TEMPLATE, self::STORE, '<p>edit</p>', [], 6, false, true, null);
+
+        self::assertSame('<p>global</p>', $this->rows[6]->getTemplateContent());
+        self::assertSame(['entity_id' => 9, 'forked' => true], $result);
+        self::assertSame('<p>edit</p>', $this->rows[9]->getTemplateContent());
+    }
+
+    /**
+     * @dataProvider unrelatedOverrides
+     *
+     * @param array<string, mixed> $scope
+     * @return void
+     */
+    public function testTheSaveRefusesAnOverrideFromAnotherTemplateOrStore(array $scope): void
+    {
+        $row = $this->stored(6, Override::STATUS_DRAFT, $scope + [Override::TEMPLATE_CONTENT => '<p>other</p>']);
+
+        $this->expectException(LocalizedException::class);
+        try {
+            $this->saver->save(self::TEMPLATE, self::STORE, '<p>edit</p>', [], 6, false, false, null);
+        } finally {
+            self::assertSame('<p>other</p>', $row->getTemplateContent());
+        }
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>}>
+     */
+    public static function unrelatedOverrides(): array
+    {
+        return [
+            'different template' => [[Override::TEMPLATE_IDENTIFIER => 'another_template']],
+            'different store' => [[Override::STORE_ID => self::STORE + 1]],
+        ];
     }
 
     /**

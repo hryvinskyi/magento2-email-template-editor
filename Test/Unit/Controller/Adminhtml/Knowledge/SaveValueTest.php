@@ -15,6 +15,7 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\ResolvedValueInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\VariableKnowledgeInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ReferenceValueWriterInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\VariableKnowledgeRegistryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Knowledge\SaveValue;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\EditAffordance;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\Origin;
@@ -27,6 +28,7 @@ use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Exception\AuthorizationException;
+use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Phrase;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -50,15 +52,35 @@ class SaveValueTest extends TestCase
 
     private const REFERENCE = 'config:general/store_information/name';
 
-    private RequestInterface&MockObject $request;
+    /**
+     * @var MockObject
+     * @phpstan-var RequestInterface&MockObject
+     */
+    private MockObject $request;
 
-    private Json&MockObject $resultJson;
+    /**
+     * @var MockObject
+     * @phpstan-var Json&MockObject
+     */
+    private MockObject $resultJson;
 
-    private VariableKnowledgeRegistryInterface&MockObject $knowledgeRegistry;
+    /**
+     * @var MockObject
+     * @phpstan-var VariableKnowledgeRegistryInterface&MockObject
+     */
+    private MockObject $knowledgeRegistry;
 
-    private ReferenceValueWriterInterface&MockObject $valueWriter;
+    /**
+     * @var MockObject
+     * @phpstan-var ReferenceValueWriterInterface&MockObject
+     */
+    private MockObject $valueWriter;
 
-    private LoggerInterface&MockObject $logger;
+    /**
+     * @var MockObject
+     * @phpstan-var LoggerInterface&MockObject
+     */
+    private MockObject $logger;
 
     /**
      * Request parameters the controller reads
@@ -70,9 +92,9 @@ class SaveValueTest extends TestCase
     /**
      * What the controller last handed to the JSON result
      *
-     * @var array<string, mixed>|null
+     * @var mixed
      */
-    private ?array $payload = null;
+    private mixed $payload = null;
 
     /**
      * @inheritDoc
@@ -127,7 +149,7 @@ class SaveValueTest extends TestCase
 
         $this->controller()->execute();
 
-        self::assertTrue($this->payload['success']);
+        self::assertTrue($this->answer()['success']);
         self::assertSame(
             [
                 'available' => true,
@@ -138,9 +160,9 @@ class SaveValueTest extends TestCase
                 'scopeLabel' => 'Theitbay Store View',
                 'preview' => 'Acme Ltd',
             ],
-            $this->payload['value']
+            $this->answerValue()
         );
-        self::assertNotSame('  Acme Ltd  ', $this->payload['value']['preview']);
+        self::assertNotSame('  Acme Ltd  ', $this->answerValue()['preview']);
     }
 
     /**
@@ -160,9 +182,9 @@ class SaveValueTest extends TestCase
 
         $this->controller()->execute();
 
-        self::assertSame('default', $this->payload['value']['scope']);
-        self::assertSame(0, $this->payload['value']['scopeId']);
-        self::assertSame('Default Config', $this->payload['value']['scopeLabel']);
+        self::assertSame('default', $this->answerValue()['scope']);
+        self::assertSame(0, $this->answerValue()['scopeId']);
+        self::assertSame('Default Config', $this->answerValue()['scopeLabel']);
     }
 
     /**
@@ -179,7 +201,7 @@ class SaveValueTest extends TestCase
 
         $this->controller()->execute();
 
-        self::assertTrue($this->payload['success']);
+        self::assertTrue($this->answer()['success']);
     }
 
     /**
@@ -197,12 +219,12 @@ class SaveValueTest extends TestCase
 
         $this->controller()->execute();
 
-        self::assertFalse($this->payload['success']);
+        self::assertFalse($this->answer()['success']);
         self::assertSame(
             'The value behind "config:web/secure/base_url" is not one this editor changes.',
-            $this->payload['message']
+            $this->message()
         );
-        self::assertArrayNotHasKey('value', $this->payload);
+        self::assertArrayNotHasKey('value', $this->answer());
     }
 
     /**
@@ -216,8 +238,8 @@ class SaveValueTest extends TestCase
 
         $this->controller()->execute();
 
-        self::assertFalse($this->payload['success']);
-        self::assertSame('Changing this value requires Magento_Config::config.', $this->payload['message']);
+        self::assertFalse($this->answer()['success']);
+        self::assertSame('Changing this value requires Magento_Config::config.', $this->message());
     }
 
     /**
@@ -235,9 +257,28 @@ class SaveValueTest extends TestCase
 
         $this->controller()->execute();
 
-        self::assertFalse($this->payload['success']);
-        self::assertStringNotContainsString('SQLSTATE', $this->payload['message']);
-        self::assertStringNotContainsString('core_config_data', $this->payload['message']);
+        self::assertFalse($this->answer()['success']);
+        self::assertStringNotContainsString('SQLSTATE', $this->message());
+        self::assertStringNotContainsString('core_config_data', $this->message());
+    }
+
+    /**
+     * A write the database refuses is reported without the database's text
+     *
+     * @return void
+     */
+    public function testAFailedWriteIsReportedWithoutItsDatabaseText(): void
+    {
+        $this->valueWriter->method('write')->willThrowException(
+            new CouldNotSaveException(__('Could not save: SQLSTATE[HY000]: General error'))
+        );
+
+        $this->controller()->execute();
+
+        self::assertSame(
+            ['success' => false, 'message' => 'The value could not be changed. See the log for details.'],
+            $this->payload
+        );
     }
 
     /**
@@ -252,8 +293,8 @@ class SaveValueTest extends TestCase
 
         $this->controller()->execute();
 
-        self::assertFalse($this->payload['success']);
-        self::assertNotSame('', $this->payload['message']);
+        self::assertFalse($this->answer()['success']);
+        self::assertNotSame('', $this->message());
     }
 
     /**
@@ -276,7 +317,8 @@ class SaveValueTest extends TestCase
             $this->knowledgeRegistry,
             $this->valueWriter,
             new KnowledgeSerializer(),
-            $this->logger
+            $this->logger,
+            new FailureWording($this->createMock(LoggerInterface::class))
         );
     }
 
@@ -300,5 +342,43 @@ class SaveValueTest extends TestCase
             true,
             EditAffordance::inline('Store name', 'text')
         );
+    }
+
+    /**
+     * The answer the controller gave
+     *
+     * @return array<mixed>
+     */
+    private function answer(): array
+    {
+        self::assertIsArray($this->payload);
+
+        return $this->payload;
+    }
+
+    /**
+     * The value the answer reports
+     *
+     * @return array<mixed>
+     */
+    private function answerValue(): array
+    {
+        $value = $this->answer()['value'] ?? null;
+        self::assertIsArray($value);
+
+        return $value;
+    }
+
+    /**
+     * The message the answer carries
+     *
+     * @return string
+     */
+    private function message(): string
+    {
+        $message = $this->answer()['message'] ?? null;
+        self::assertIsString($message);
+
+        return $message;
     }
 }

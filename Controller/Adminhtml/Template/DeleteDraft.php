@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
@@ -18,17 +20,21 @@ use Magento\Framework\Controller\Result\JsonFactory;
 
 class DeleteDraft extends Action implements HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param TemplateOverrideRepositoryInterface $overrideRepository
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplateOverrideRepositoryInterface $overrideRepository
+        private readonly TemplateOverrideRepositoryInterface $overrideRepository,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -43,9 +49,9 @@ class DeleteDraft extends Action implements HttpPostActionInterface
         $resultJson = $this->resultJsonFactory->create();
 
         try {
-            $entityId = (int)$this->getRequest()->getParam('entity_id', 0);
-            $templateIdentifier = (string)$this->getRequest()->getParam('template_identifier', '');
-            $storeId = (int)$this->getRequest()->getParam('store_id', 0);
+            $entityId = $this->intParam('entity_id');
+            $templateIdentifier = $this->stringParam('template_identifier');
+            $storeId = $this->intParam('store_id');
 
             if ($entityId > 0) {
                 $draft = $this->overrideRepository->getById($entityId);
@@ -74,7 +80,10 @@ class DeleteDraft extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The draft could not be deleted. See the log for details.')
+                ),
             ]);
         }
     }

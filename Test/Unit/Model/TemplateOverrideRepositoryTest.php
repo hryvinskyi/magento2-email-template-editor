@@ -13,6 +13,7 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride as TemplateOverrideResource;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride\Collection;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride\CollectionFactory;
+use Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindow;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateOverrideFactory;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateOverrideRepository;
 use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
@@ -28,6 +29,11 @@ class TemplateOverrideRepositoryTest extends TestCase
      * The moment every window in this class is measured against
      */
     private const NOW = '2026-06-15 12:00:00';
+
+    /**
+     * The default scope's time at that moment, a day behind the store view's
+     */
+    private const DEFAULT_SCOPE_NOW = '2026-06-14 12:00:00';
 
     private const FAR_PAST = '2026-01-01 00:00:00';
     private const PAST = '2026-06-01 09:00:00';
@@ -55,14 +61,19 @@ class TemplateOverrideRepositoryTest extends TestCase
     {
         $this->collectionFactory = $this->mockFactory(CollectionFactory::class);
 
+        // The store view's clock reads NOW; the default scope's is a day behind it.
         $timezone = $this->createMock(TimezoneInterface::class);
-        $timezone->method('date')->willReturn(new \DateTime(self::NOW));
+        $timezone->method('date')->willReturn(new \DateTime(self::DEFAULT_SCOPE_NOW));
+        $timezone->method('scopeDate')->willReturnCallback(
+            static fn (mixed $scope = null, mixed $date = null, bool $includeTime = false): \DateTime =>
+                new \DateTime($scope === self::STORE_ID && $includeTime ? self::NOW : self::DEFAULT_SCOPE_NOW)
+        );
 
         $this->repository = new TemplateOverrideRepository(
             $this->mockFactory(TemplateOverrideFactory::class),
             $this->createMock(TemplateOverrideResource::class),
             $this->collectionFactory,
-            $timezone
+            new PublicationWindow($timezone)
         );
     }
 
@@ -474,9 +485,9 @@ class TemplateOverrideRepositoryTest extends TestCase
         self::assertSame(
             [
                 [TemplateOverrideInterface::TEMPLATE_IDENTIFIER, self::IDENTIFIER],
-                [TemplateOverrideInterface::STORE_ID, self::STORE_ID],
+                [TemplateOverrideInterface::STORE_ID, (string)self::STORE_ID],
                 [TemplateOverrideInterface::STATUS, TemplateOverrideInterface::STATUS_PUBLISHED],
-                [TemplateOverrideInterface::IS_ACTIVE, 1],
+                [TemplateOverrideInterface::IS_ACTIVE, '1'],
             ],
             $this->filterCallsOn('addFieldToFilter', $calls, false)
         );
@@ -493,11 +504,11 @@ class TemplateOverrideRepositoryTest extends TestCase
         self::assertSame(
             [
                 [TemplateOverrideInterface::TEMPLATE_IDENTIFIER, self::IDENTIFIER],
-                [TemplateOverrideInterface::STORE_ID, self::STORE_ID],
+                [TemplateOverrideInterface::STORE_ID, (string)self::STORE_ID],
                 [TemplateOverrideInterface::STATUS, TemplateOverrideInterface::STATUS_PUBLISHED],
                 [TemplateOverrideInterface::ACTIVE_FROM, ['null' => true]],
                 [TemplateOverrideInterface::ACTIVE_TO, ['null' => true]],
-                [TemplateOverrideInterface::IS_ACTIVE, 1],
+                [TemplateOverrideInterface::IS_ACTIVE, '1'],
             ],
             $this->filterCallsOn('addFieldToFilter', $calls, false)
         );
@@ -513,7 +524,7 @@ class TemplateOverrideRepositoryTest extends TestCase
         self::assertSame(
             [
                 [TemplateOverrideInterface::TEMPLATE_IDENTIFIER, self::IDENTIFIER],
-                [TemplateOverrideInterface::STORE_ID, self::STORE_ID],
+                [TemplateOverrideInterface::STORE_ID, (string)self::STORE_ID],
                 [TemplateOverrideInterface::STATUS, TemplateOverrideInterface::STATUS_PUBLISHED],
                 [TemplateOverrideInterface::ACTIVE_FROM, ['null' => true]],
                 [TemplateOverrideInterface::ACTIVE_TO, ['null' => true]],

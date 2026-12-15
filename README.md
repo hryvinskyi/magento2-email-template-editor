@@ -58,13 +58,13 @@ Navigate to **Stores > Configuration > Hryvinskyi > Email Template Editor > Gene
 
 ### Accessing the Editor
 
-Navigate to **Stores > Email Template Editor** in the Magento admin panel.
+Open **Marketing** > **Communications** > **Email Template Editor** in the Admin.
 
 ### Editing a Template
 
 1. Select a template from the left sidebar
 2. Edit the HTML content in the code editor
-3. Preview changes in real time on the right panel
+3. Preview changes in the right panel. The preview shows inline styles and embedded images. It disables links and blocks network requests, including images loaded by URL, to keep sample data private. These restrictions apply only to the preview.
 4. Use the variable chooser to insert template variables
 5. Add custom CSS or apply a theme
 6. Save as draft or publish when ready
@@ -76,6 +76,18 @@ Each template can have multiple overrides:
 - **Published** - Live overrides applied to transactional emails
 - **Scheduled** - Overrides with active date ranges
 
+Opening a template by name selects the newest active draft for the selected store view. If the editor shows an inherited version, saving a draft creates or updates the working draft in the selected store view. Scheduled versions are read-only. Use **Back to draft** to work on changes separately.
+
+The editor shows one published version beside a template. The on/off switch, the notice above a draft and **View published version** all use that version. The editor uses only the versions of the template you opened. A copy of a template made for a theme (`<template>/<Vendor/theme>`) is a separate template in the list. You open, edit and publish it under its own name. The editor picks the published version as follows:
+
+1. If you opened a published version, it is that version.
+2. Otherwise, it is the template's own version in use for the store view now, chosen in this order:
+   1. A version whose dates include today comes before a version without dates.
+   2. Within each of these, the store view's version comes before the All Store Views version.
+   3. If versions are still equal, the oldest one is used.
+3. If no version is in use now, it is the newest version that was switched off, first in the store view and then in All Store Views. You can switch it back on from the toolbar.
+4. A version whose start date is still in the future, or whose end date has passed, is not in use and is not offered as switched off. If no other version applies, the editor shows no published version. Change the dates of such a version from the sidebar.
+
 ### Publishing Workflow
 
 1. Edit the template content
@@ -84,6 +96,12 @@ Each template can have multiple overrides:
 4. Add a version comment
 5. Choose immediate or scheduled publishing
 6. Confirm to publish
+
+## Adding a panel
+
+Register a child of the `emailTemplateEditor` UI component with `displayArea` set to `editorPanels`. Resolve the parent through `uiRegistry` and call `getEditorPanelApi()`. The [panel contract](view/adminhtml/web/js/email-editor/editor-panels.d.ts) lists the available operations and their results.
+
+Read `getContext()` and check `ready` before using a buffer. Pass the current `revision` to each operation. `readBuffers()` includes the live HTML, subject, custom CSS and theme CSS. `writeBuffers()` accepts draft changes to the first three only. Call `editWorkingDraft()` to return from a read-only version. Await `preview()` or `save()` and check the returned `success` and `status` before reporting completion. Pass an optional `AbortSignal` to `save(revision, signal)` to cancel a save before submission. A request already sent can still complete. If a revision was superseded, read the new context before deciding whether to retry. Dispose the subscription returned by `subscribe()` when the panel closes permanently.
 
 ## License
 

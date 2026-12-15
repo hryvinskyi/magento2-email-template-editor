@@ -11,6 +11,9 @@ define([
 ], function (Component, ko, parentResolver) {
     'use strict';
 
+    var PREVIEW_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; " +
+        "form-action 'none'; base-uri 'none'";
+
     return Component.extend({
         defaults: {
             template: 'Hryvinskyi_EmailTemplateEditor/email-editor/preview-panel',
@@ -58,45 +61,32 @@ define([
          * @param {string} html
          */
         setContent: function (html) {
-            this.content = this._withBaseHref(html);
-        },
-
-        /**
-         * Inject a <base> tag into the preview HTML.
-         *
-         * The preview is shown in a srcdoc iframe, which inherits the parent
-         * admin document's base URL. Without an explicit base, any relative or
-         * unresolved URL in the rendered email (e.g. a stray "{{var logo_url}}"
-         * or a relative "media/..." path) is resolved against the editor route
-         * and fired at "emaileditor/editor/index/...", crashing the admin
-         * controller. Anchoring the base at the site origin makes such requests
-         * resolve to the frontend (a harmless 404) and lets genuine relative
-         * asset paths load correctly.
-         *
-         * @param {string} html
-         * @return {string}
-         * @private
-         */
-        _withBaseHref: function (html) {
             if (typeof html !== 'string' || html === '') {
-                return html;
+                this.content = '';
+
+                return;
             }
 
-            var base = '<base href="' + window.location.origin + '/">';
+            // Parse without a browsing context, then install the policy before the email's
+            // markup reaches the preview frame. The email may contain resolved sample data.
+            var preview = document.implementation.createHTMLDocument(''),
+                policy = preview.createElement('meta');
 
-            if (/<head[^>]*>/i.test(html)) {
-                return html.replace(/<head[^>]*>/i, function (match) {
-                    return match + base;
-                });
-            }
+            preview.documentElement.innerHTML = html;
+            preview.querySelectorAll('base, link, meta[http-equiv]').forEach(function (element) {
+                element.remove();
+            });
+            // Fetch directives have no effect on navigation inside the frame by clicking a link.
+            preview.querySelectorAll('a, area').forEach(function (link) {
+                link.removeAttribute('href');
+                link.removeAttribute('xlink:href');
+                link.removeAttribute('ping');
+            });
 
-            if (/<html[^>]*>/i.test(html)) {
-                return html.replace(/<html[^>]*>/i, function (match) {
-                    return match + '<head>' + base + '</head>';
-                });
-            }
-
-            return base + html;
+            policy.httpEquiv = 'Content-Security-Policy';
+            policy.content = PREVIEW_POLICY;
+            preview.head.prepend(policy);
+            this.content = '<!DOCTYPE html>' + preview.documentElement.outerHTML;
         },
 
         /**

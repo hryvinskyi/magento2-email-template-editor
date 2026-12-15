@@ -718,7 +718,7 @@ define([
         },
 
         /**
-         * Toggle the active state of a published override.
+         * Switch a published override to the state opposite to the one its row shows.
          *
          * @param {Object} overrideData
          */
@@ -726,7 +726,8 @@ define([
             var self = this;
 
             this._ajax(this.urls.toggleActive, 'POST', {
-                entity_id: overrideData.entity_id
+                entity_id: overrideData.entity_id,
+                is_active: overrideData.is_active === false ? 1 : 0
             }).done(function (res) {
                 if (!res.success) {
                     failureReporter.report(

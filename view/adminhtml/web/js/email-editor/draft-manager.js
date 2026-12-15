@@ -132,8 +132,8 @@ define([
                 // afterwards would throw that new countdown away.
                 self._autoSaveTimer = null;
 
-                if (parent && typeof parent.saveDraft === 'function') {
-                    parent.saveDraft();
+                if (parent && typeof parent.autoSaveDraft === 'function') {
+                    parent.autoSaveDraft();
                 }
             }, this.autoSaveDelay);
         },

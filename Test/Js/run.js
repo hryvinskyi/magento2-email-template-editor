@@ -18,11 +18,18 @@
  */
 var fs = require('fs'),
     path = require('path'),
-    harness = require('./harness');
+    harness = require('./harness'),
+    selectedFiles = process.argv.slice(2);
+
+selectedFiles.forEach(function (name) {
+    if (!/^[\w-]+\.test\.js$/.test(name) || !fs.existsSync(path.join(__dirname, name))) {
+        throw new Error('Unknown editor test file: ' + name);
+    }
+});
 
 fs.readdirSync(__dirname)
     .filter(function (name) {
-        return /\.test\.js$/.test(name);
+        return /\.test\.js$/.test(name) && (!selectedFiles.length || selectedFiles.includes(name));
     })
     .sort()
     .forEach(function (name) {

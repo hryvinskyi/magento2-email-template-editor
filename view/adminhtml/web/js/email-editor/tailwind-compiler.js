@@ -6,15 +6,15 @@
 
 define([
     'jquery',
-    'Hryvinskyi_EmailTemplateEditor/js/email-editor/tailwind/class-names'
-], function ($, classNames) {
+    'Hryvinskyi_EmailTemplateEditor/js/email-editor/tailwind/class-names',
+    'Hryvinskyi_EmailTemplateEditor/js/email-editor/tailwind/attribute-value'
+], function ($, classNames, attributeValue) {
     'use strict';
 
     /**
      * TailwindCSS CDN Compiler
      *
-     * Creates a hidden iframe that loads TailwindCSS CDN script,
-     * injects template HTML, and extracts the generated CSS.
+     * Runs the browser bundle against template class names in a hidden iframe.
      */
     return {
         /** @type {HTMLIFrameElement|null} */
@@ -26,7 +26,7 @@ define([
         /** @type {jQuery.Deferred|null} */
         _readyDeferred: null,
 
-        /** @type {string} snapshot of the @theme block last initialised with */
+        /** @type {string} snapshot of the theme and class names last initialised with */
         _appliedThemeKey: '',
 
         /** @type {string} @theme CSS block awaiting (or driving) the current iframe */
@@ -34,9 +34,6 @@ define([
 
         /** @type {boolean} true once the current iframe is known to have produced no usable output */
         _compileFailed: false,
-
-        /** @type {number|null} handle of init()'s ready poll */
-        _readyInterval: null,
 
         /** @type {number|null} handle of init()'s ready fallback timeout */
         _readyTimeout: null,
@@ -64,12 +61,6 @@ define([
 
         /** @type {string} id of the <style> block this compiler writes the theme into */
         _THEME_STYLE_ID: 'ete-tw-theme',
-
-        /** @type {string} id of the wrapper the scanned template markup is baked into */
-        _CONTENT_WRAPPER_ID: 'tw-content',
-
-        /** @type {number} cadence of init()'s ready poll, ms */
-        _READY_POLL_MS: 50,
 
         /** @type {number} cadence of the output poll, ms */
         _EXTRACT_POLL_MS: 80,
@@ -169,6 +160,45 @@ define([
         },
 
         /**
+         * Named character references already looked up, by name
+         *
+         * @type {Object<string, string|null>|null}
+         */
+        _namedReferences: null,
+
+        /**
+         * The text the browser gives a named character reference inside an attribute
+         *
+         * The browser's own table answers, read from an inert document that runs no script and
+         * loads nothing. Only a run of letters and digits with an optional closing semicolon is
+         * ever placed in the probe, so nothing else of the template is parsed as markup.
+         *
+         * @param {string} name reference name without its ampersand
+         * @return {string|null} null for a name the browser does not know
+         */
+        _namedReference: function (name) {
+            var probe,
+                decoded;
+
+            this._namedReferences = this._namedReferences || Object.create(null);
+
+            if (!(name in this._namedReferences)) {
+                decoded = null;
+
+                if (/^[A-Za-z0-9]+;?$/.test(name)) {
+                    probe = document.implementation.createHTMLDocument('').createElement('div');
+                    probe.innerHTML = '<i title="&' + name + '"></i>';
+                    decoded = probe.firstChild.getAttribute('title');
+                    decoded = decoded === '&' + name ? null : decoded;
+                }
+
+                this._namedReferences[name] = decoded;
+            }
+
+            return this._namedReferences[name];
+        },
+
+        /**
          * Initialize the hidden iframe with TailwindCSS CDN
          *
          * @returns {jQuery.Deferred}
@@ -181,12 +211,15 @@ define([
             var self = this,
                 deferred = $.Deferred(),
                 themeCss = this._themeCss || '',
-                bakedHtml = this._bakedHtml || '',
-                classShadow = this._bakedClassShadow || '',
-                iframe;
+                classes = this._templateClasses || '',
+                iframe,
+                iframeDoc,
+                theme,
+                candidates,
+                script;
 
             this._readyDeferred = deferred;
-            this._appliedThemeKey = this._contentKey(themeCss, bakedHtml, classShadow);
+            this._appliedThemeKey = this._contentKey(themeCss, classes);
             // A fresh iframe is a fresh verdict, and this is the only place the verdict is
             // cleared. The ordering is load-bearing: compile() tears the old iframe down and
             // builds a new one, and the teardown settles whatever it abandons *before* this
@@ -195,158 +228,76 @@ define([
             // that replaces it starts from a clean slate.
             this._compileFailed = false;
 
-            this._iframe = document.createElement('iframe');
+            iframe = this._iframe = document.createElement('iframe');
             // Tiny on-screen footprint with opacity:0 (instead of visibility:hidden) so the
             // browser doesn't throttle the v4 bundle's idle scheduler - hidden iframes can
             // skip requestIdleCallback ticks for many seconds, which is what was making
             // first-time compiles feel slow.
-            this._iframe.style.cssText =
+            iframe.style.cssText =
                 'position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;border:none;opacity:0;pointer-events:none;';
-            this._iframe.sandbox = 'allow-scripts allow-same-origin';
-            document.body.appendChild(this._iframe);
+            iframe.sandbox = 'allow-scripts allow-same-origin';
+            document.body.appendChild(iframe);
+            iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
 
-            var iframeDoc = this._iframe.contentDocument || this._iframe.contentWindow.document;
-
+            // Tailwind can emit CSS URLs from class names and themes. Only the pinned script
+            // and inline styles may load in this document, including during the first scan.
             iframeDoc.open();
-            iframeDoc.write([
-                '<!DOCTYPE html>',
-                '<html><head>',
-                // This iframe is created via document.write (no src), so it
-                // inherits the parent admin document's base URL. Without an
-                // explicit base, relative or unresolved URLs in the scanned
-                // template (e.g. "{{var logo_url}}") would be fetched against
-                // "emaileditor/editor/index/...", crashing the admin controller.
-                // Anchoring the base at the site origin keeps any stray request
-                // harmless (a frontend 404 instead of an admin 500).
-                '<base href="' + window.location.origin + '/">',
-                // The id is how the failure check tells the block we wrote from the stylesheet
-                // the bundle appends. The bundle selects its inputs by `type`, so carrying an
-                // id in addition is inert.
-                '<style id="' + this._THEME_STYLE_ID + '" type="text/tailwindcss">',
-                themeCss,
-                '</style>',
-                '<script>',
-                'window._twReady = false;',
-                'window._twLoadFailed = false;',
-                'window._twCompileMarker = "__TW_DONE__";',
-                '<\/script>',
-                // Tailwind v4 browser build. The script does its initial class-name scan during
-                // page load - so the template HTML must already be in the body when the script
-                // executes. That's why we bake the content into the initial document write
-                // rather than injecting it into an empty body afterwards via innerHTML, which
-                // proved unreliable (MutationObserver-driven re-scans in a hidden iframe were
-                // missing late-arriving classes such as `invert` and even custom token utilities
-                // like `!bg-primary`).
-                // The onerror attribute is the primary "the bundle never ran" signal. A script
-                // that is blocked by the page's content security policy and a script whose
-                // fetch fails both surface as a network error on the element, so both raise it.
-                // Inline handlers execute here for the same reason the ready bootstrap below
-                // does: the admin policy permits inline script.
-                '<script src="' + this._CDN_SCRIPT_URL + '" onerror="window._twLoadFailed = true;"><\/script>',
-                '<script>',
-                // Mark ready quickly; the output poll then watches for actual utility output,
-                // so we never depend on a single fixed sleep being "enough". Readiness alone is
-                // not evidence that anything compiled - this handler runs whether or not the
-                // bundle above executed, which is why failure is detected separately.
-                'document.addEventListener("DOMContentLoaded", function() {',
-                '  setTimeout(function() { window._twReady = true; }, 100);',
-                '});',
-                '<\/script>',
-                '</head><body>',
-                // Belt-and-braces class-name surface for Tailwind v4's scanner. The original
-                // template HTML often interleaves Magento `{{if ...}}` / `{{var ...}}` directives
-                // *inside* tag attribute lists (e.g. <img {{if logo_width}} width=... class="invert"/>);
-                // v4's text-based scanner can lose track of the class attribute on such elements
-                // and silently skip its utilities. Surfacing every class name found anywhere in
-                // the source via this clean wrapper guarantees the scanner sees them all.
-                '<div id="tw-class-shadow" hidden aria-hidden="true" class="' + classShadow + '"></div>',
-                '<div id="' + this._CONTENT_WRAPPER_ID + '">',
-                bakedHtml,
-                '</div>',
-                '</body></html>'
-            ].join(''));
+            iframeDoc.write(
+                '<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" ' +
+                'content="default-src \'none\'; base-uri \'none\'; style-src \'unsafe-inline\'; script-src ' +
+                this._CDN_SCRIPT_URL + '"></head><body></body></html>'
+            );
             iframeDoc.close();
 
-            iframe = this._iframe;
+            theme = iframeDoc.createElement('style');
+            theme.id = this._THEME_STYLE_ID;
+            theme.type = 'text/tailwindcss';
+            theme.textContent = themeCss;
+            iframeDoc.head.appendChild(theme);
 
-            iframe.onload = function () {
+            // The bundle's first scan needs all candidates already present, including classes
+            // from table fragments or attributes interleaved with template directives. They are
+            // decoded as the class attribute they came from is, so each one names the class the
+            // preview element carries, and set as a property, so no markup is ever parsed here.
+            candidates = iframeDoc.createElement('div');
+            candidates.hidden = true;
+            candidates.className = attributeValue.decode(classes, this._namedReference.bind(this));
+            iframeDoc.body.appendChild(candidates);
+
+            script = iframeDoc.createElement('script');
+            script.src = this._CDN_SCRIPT_URL;
+            script.onload = markReady;
+            script.onerror = function () {
                 if (self._iframe !== iframe) {
-                    // Superseded before it finished loading. The teardown that replaced it has
-                    // already settled everything waiting on this document, and arming timers
-                    // now would point them at the iframe that took its place.
                     return;
                 }
 
-                if (self._pollReady(iframe, deferred)) {
-                    return;
-                }
-
-                self._readyInterval = setInterval(function () {
-                    self._pollReady(iframe, deferred);
-                }, self._READY_POLL_MS);
-
-                self._readyTimeout = setTimeout(function () {
-                    self._clearReadyTimers();
-
-                    if (!self._ready) {
-                        self._ready = true;
-                        deferred.resolve();
-                    }
-                }, 5000);
+                iframe.contentWindow._twLoadFailed = true;
+                markReady();
             };
+            this._readyTimeout = setTimeout(markReady, 5000);
+            iframeDoc.head.appendChild(script);
 
             return deferred.promise();
-        },
 
-        /**
-         * Read the in-iframe ready flag once and settle init()'s deferred when it has flipped.
-         *
-         * Called immediately when the document loads and then on every poll. The immediate call
-         * is what makes the poll cadence nearly free: the iframe raises the flag 100 ms after
-         * its own DOMContentLoaded, which has usually already passed by the time the load event
-         * fires, so waiting for a first tick before looking would cost a full interval on every
-         * compile - and the iframe is torn down and rebuilt on every content change.
-         *
-         * @param {HTMLIFrameElement} iframe The document this poll belongs to
-         * @param {jQuery.Deferred} deferred init()'s deferred
-         * @returns {boolean} True once the deferred has been settled and polling can stop
-         * @private
-         */
-        _pollReady: function (iframe, deferred) {
-            try {
-                if (!iframe.contentWindow._twReady) {
-                    return false;
+            function markReady() {
+                if (self._iframe !== iframe || self._ready) {
+                    return;
                 }
-            } catch (e) {
-                this._clearReadyTimers();
-                deferred.reject(e);
 
-                return true;
+                self._clearReadyTimers();
+                self._ready = true;
+                deferred.resolve();
             }
-
-            this._clearReadyTimers();
-            this._ready = true;
-            deferred.resolve();
-
-            return true;
         },
 
         /**
-         * Stop init()'s ready poll and its fallback timeout.
-         *
-         * Both close over the compiler rather than over one document, so a timer that outlives
-         * its iframe would go on to observe whichever iframe replaced it and settle the wrong
-         * document's deferred.
+         * Stop init()'s fallback timeout when the bundle settles or the frame is discarded.
          *
          * @returns {void}
          * @private
          */
         _clearReadyTimers: function () {
-            if (this._readyInterval !== null) {
-                clearInterval(this._readyInterval);
-                this._readyInterval = null;
-            }
-
             if (this._readyTimeout !== null) {
                 clearTimeout(this._readyTimeout);
                 this._readyTimeout = null;
@@ -356,10 +307,7 @@ define([
         /**
          * Compile HTML content and return the extracted Tailwind CSS.
          *
-         * Each compile bakes the template HTML into a fresh iframe at init time so the
-         * Tailwind v4 browser bundle sees every class name during its initial scan. The
-         * iframe is reused (no rebuild + no CDN re-fetch) when neither the template HTML
-         * nor the theme CSS has changed.
+         * The iframe is reused when the template's class names and theme CSS have not changed.
          *
          * Always resolves, and always with a string - '' when nothing could be generated. Use
          * hasCompileFailed() to tell an empty result that means "this template has no utility
@@ -371,12 +319,8 @@ define([
         compile: function (htmlContent) {
             var self = this,
                 deferred = $.Deferred(),
-                stripped = this._stripResourceUrls(htmlContent || ''),
-                // Read from the source as written, not from `stripped`: stripping parses the
-                // markup, and a fragment such as a footer that opens with `</td></tr><tr><td
-                // class="...">` loses that row and cell - classes and all - to the parser.
-                classShadow = this._escapeAttribute(classNames.collect(htmlContent || '').join(' ')),
-                desiredKey = this._contentKey(this._themeCss || '', stripped, classShadow);
+                classes = classNames.collect(htmlContent || '').join(' '),
+                desiredKey = this._contentKey(this._themeCss || '', classes);
 
             // Fast path: nothing changed since the last successful compile.
             if (this._ready && desiredKey === this._appliedThemeKey && typeof this._lastCss === 'string') {
@@ -391,8 +335,7 @@ define([
                 this.destroy();
             }
 
-            this._bakedHtml = stripped;
-            this._bakedClassShadow = classShadow;
+            this._templateClasses = classes;
 
             this.init().done(function () {
                 self._extractWithRetry(deferred);
@@ -427,9 +370,7 @@ define([
         /**
          * Whether the iframe reported that the Tailwind bundle failed to load.
          *
-         * This is the trustworthy signal. The ready flag is raised from a DOMContentLoaded
-         * handler inside the iframe that runs whether or not the bundle executed, so readiness
-         * says only that the document parsed - never that there is a compiler in it.
+         * The script element reports failures from network errors and content security policy.
          *
          * @returns {boolean}
          * @private
@@ -448,10 +389,7 @@ define([
          * Whether the bundle has appended no stylesheet of its own.
          *
          * The bundle's one observable side effect is that it creates a <style> element of its
-         * own and appends it; it only ever reads the block we hand it. So the block we wrote
-         * carries an id and is excluded here, and <style> blocks that arrived as part of the
-         * template are baked into the content wrapper and are excluded too - neither is
-         * evidence that anything ran.
+         * own and appends it; the theme input carries an id and is excluded here.
          *
          * The CSS text is deliberately not consulted. A theme may itself contain a nested
          * `@layer`, which reads exactly like compiled output, so a content-based test would
@@ -468,9 +406,7 @@ define([
         /**
          * The <style> elements the bundle appended, and nothing else
          *
-         * Neither the theme block this compiler writes nor a <style> the template carries is
-         * output: the first is the input the bundle reads, the second is markup baked into the
-         * content wrapper so its classes can be scanned.
+         * The theme block is an input to the bundle and is excluded from output.
          *
          * @param {Document} iframeDoc
          * @returns {Array<HTMLStyleElement>}
@@ -482,33 +418,12 @@ define([
                 i;
 
             for (i = 0; i < styles.length; i++) {
-                if (styles[i].id !== this._THEME_STYLE_ID && !this._isInsideContentWrapper(styles[i])) {
+                if (styles[i].id !== this._THEME_STYLE_ID) {
                     found.push(styles[i]);
                 }
             }
 
             return found;
-        },
-
-        /**
-         * Whether a node sits inside the wrapper the scanned template markup is baked into.
-         *
-         * @param {Node} node
-         * @returns {boolean}
-         * @private
-         */
-        _isInsideContentWrapper: function (node) {
-            var parent = node.parentNode;
-
-            while (parent) {
-                if (parent.id === this._CONTENT_WRAPPER_ID) {
-                    return true;
-                }
-
-                parent = parent.parentNode;
-            }
-
-            return false;
         },
 
         /**
@@ -546,13 +461,8 @@ define([
          * document. Polling avoids both the false-empty extract and a worst-case fixed
          * sleep that's longer than necessary.
          *
-         * Polling is also how a bundle that never ran is told apart from one that is merely
-         * slow. The load-error flag is read before the first tick is paid for - an error raised
-         * while the document was parsing has long since fired by then - and again on every
-         * tick; a structural check for the stylesheet the bundle appends runs once at a fixed
-         * grace tick as a backstop for a script that was fetched but did not execute. Either
-         * verdict resolves straight away, so a broken bundle costs a fraction of the exhaustion
-         * budget rather than all of it.
+         * A script load error settles immediately. The stylesheet must appear by the grace
+         * tick so a bundle that loads but cannot generate output fails before polling expires.
          *
          * Exhaustion itself is deliberately *not* treated as failure: after a full budget with
          * the bundle present, an empty extract is genuinely ambiguous, and claiming failure
@@ -648,103 +558,23 @@ define([
         },
 
         /**
-         * Remove everything that triggers a network fetch from the scanned HTML.
-         *
-         * The compiler only needs the elements' class names to let TailwindCSS
-         * generate its utility CSS; it never needs images, scripts, stylesheets
-         * or media to load. Injecting raw template markup would make the browser
-         * fetch unresolved directives such as "{{var logo_url}}" as URLs. This
-         * strips resource-bearing elements and attributes (keeping classes and
-         * structure intact) so no request is ever issued.
-         *
-         * @param {string} html
-         * @returns {string}
-         * @private
-         */
-        _stripResourceUrls: function (html) {
-            var doc,
-                removable,
-                urlAttrs = ['src', 'srcset', 'poster', 'background', 'data-src', 'data-srcset', 'xlink:href'],
-                all,
-                el,
-                style,
-                i,
-                j;
-
-            try {
-                doc = new DOMParser().parseFromString(html, 'text/html');
-            } catch (e) {
-                return html;
-            }
-
-            if (!doc || !doc.body) {
-                return html;
-            }
-
-            removable = doc.querySelectorAll('script, link, iframe, object, embed, source, track');
-            for (i = 0; i < removable.length; i++) {
-                if (removable[i].parentNode) {
-                    removable[i].parentNode.removeChild(removable[i]);
-                }
-            }
-
-            all = doc.body.querySelectorAll('*');
-            for (i = 0; i < all.length; i++) {
-                el = all[i];
-
-                for (j = 0; j < urlAttrs.length; j++) {
-                    el.removeAttribute(urlAttrs[j]);
-                }
-
-                style = el.getAttribute('style');
-                if (style && /url\s*\(/i.test(style)) {
-                    el.setAttribute('style', style.replace(/url\s*\([^)]*\)/gi, 'none'));
-                }
-            }
-
-            return doc.body.innerHTML;
-        },
-
-        /**
          * Identify what an iframe was built from, so an unchanged compile can reuse it
          *
-         * The class shadow is part of the identity because it is read from the source as
-         * written, while the baked HTML is what survived parsing: a class edited on an element
-         * the parser drops changes the shadow and nothing else.
-         *
          * @param {string} themeCss
-         * @param {string} bakedHtml
-         * @param {string} classShadow
+         * @param {string} classes
          * @returns {string}
          * @private
          */
-        _contentKey: function (themeCss, bakedHtml, classShadow) {
-            return themeCss + '\0' + bakedHtml + '\0' + classShadow;
-        },
-
-        /**
-         * Escape text for a double-quoted attribute of the document this compiler writes
-         *
-         * @param {string} text
-         * @returns {string}
-         * @private
-         */
-        _escapeAttribute: function (text) {
-            return text
-                .replace(/&/g, '&amp;')
-                .replace(/"/g, '&quot;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;');
+        _contentKey: function (themeCss, classes) {
+            return JSON.stringify([themeCss, classes]);
         },
 
         /**
          * Extract the generated Tailwind CSS from the iframe document
          *
          * Only what the bundle wrote counts. Reading every <style> that looked like Tailwind
-         * also picked up the theme block - a `@theme` with a nested `@layer` reads exactly like
-         * output - and the template's own <style> blocks, so the stored stylesheet carried the
-         * raw theme and a copy of the template's styles, and the output poll could settle on the
-         * theme block alone before the bundle had produced anything.
+         * would pick up the raw theme when it has a nested `@layer`, settling the output poll
+         * before the bundle had produced anything.
          *
          * @param {Document} iframeDoc
          * @returns {string}
@@ -765,7 +595,7 @@ define([
         /**
          * Destroy the iframe, stop its timers and settle everything still waiting on it.
          *
-         * This runs from compile() on every content change, not only when the editor closes,
+         * This runs from compile() on changes to the theme or class names, not only when the editor closes,
          * so abandoning a caller here is routine. Two rules follow from that.
          *
          * Every timer must be cleared: they close over the compiler, not over one document, so

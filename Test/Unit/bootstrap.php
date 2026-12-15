@@ -18,6 +18,7 @@ declare(strict_types=1);
 $autoloadCandidates = [
     __DIR__ . '/../../../../autoload.php', // vendor/<v>/<m>/Test/Unit -> vendor/autoload.php
     __DIR__ . '/../../vendor/autoload.php', // module run standalone
+    __DIR__ . '/../../../../../../vendor/autoload.php', // app/code/<V>/<M>/Test/Unit -> root vendor
 ];
 
 $loader = null;
@@ -35,6 +36,26 @@ if (!$loader instanceof \Composer\Autoload\ClassLoader) {
 
 $loader->addPsr4('Hryvinskyi\\EmailTemplateEditor\\', dirname(__DIR__, 2));
 $loader->addPsr4('Hryvinskyi\\EmailTemplateEditor\\Test\\Unit\\', __DIR__);
+
+if (!function_exists('__')) {
+    /**
+     * Minimal stand-in for Magento's translate function so classes that build
+     * \Magento\Framework\Phrase messages can run without booting Magento.
+     *
+     * @param mixed ...$argc
+     * @return \Magento\Framework\Phrase
+     */
+    function __(...$argc) // phpcs:ignore
+    {
+        $text = array_shift($argc);
+
+        if (!empty($argc) && is_array($argc[0])) {
+            $argc = $argc[0];
+        }
+
+        return new \Magento\Framework\Phrase($text, $argc);
+    }
+}
 
 /**
  * Stand in for the factories Magento generates at run time.

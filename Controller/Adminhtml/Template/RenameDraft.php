@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
@@ -18,17 +20,21 @@ use Magento\Framework\Controller\Result\JsonFactory;
 
 class RenameDraft extends Action implements HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param TemplateOverrideRepositoryInterface $overrideRepository
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplateOverrideRepositoryInterface $overrideRepository
+        private readonly TemplateOverrideRepositoryInterface $overrideRepository,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -41,8 +47,8 @@ class RenameDraft extends Action implements HttpPostActionInterface
     public function execute(): Json
     {
         $resultJson = $this->resultJsonFactory->create();
-        $entityId = (int)$this->getRequest()->getParam('entity_id', 0);
-        $draftName = (string)$this->getRequest()->getParam('draft_name', '');
+        $entityId = $this->intParam('entity_id');
+        $draftName = $this->stringParam('draft_name');
 
         if ($entityId === 0) {
             return $resultJson->setData([
@@ -70,7 +76,10 @@ class RenameDraft extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The draft could not be renamed. See the log for details.')
+                ),
             ]);
         }
     }

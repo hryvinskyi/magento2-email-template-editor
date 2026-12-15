@@ -36,8 +36,32 @@
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplatePublisher"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateDraftSaverInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplateDraftSaver"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateEditPublisherInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\TemplateEditPublisher"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\LivePublicationResolverInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\LivePublicationResolver"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Storage\TransactionInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Storage\DatabaseTransaction"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Editor\EditorPublicationResolverInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Editor\EditorPublicationResolver"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Storage\PublicationScopeLockInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Storage\OverrideRowsScopeLock"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateLoaderInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplateLoader"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateCatalogueInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateCatalogue"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Template\DefaultTemplateReaderInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Template\DefaultTemplateReader"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateListLoaderInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateListLoader"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Template\EditorTemplateLoaderInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Template\EditorTemplateLoader"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Template\EditorPayloadBuilderInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Template\EditorPayloadBuilder"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindowInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindow"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateRendererInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplateRenderer"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\CustomVariableMergerInterface"
@@ -182,7 +206,7 @@
         </arguments>
     </type>
 
-    <type name="Hryvinskyi\EmailTemplateEditor\Model\TemplatePublisher">
+    <type name="Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording">
         <arguments>
             <argument name="logger" xsi:type="object">Hryvinskyi\EmailTemplateEditor\Logger\Logger</argument>
         </arguments>
@@ -194,7 +218,17 @@
         </arguments>
     </type>
 
-    <type name="Hryvinskyi\EmailTemplateEditor\Model\TemplateLoader">
+    <type name="Hryvinskyi\EmailTemplateEditor\Model\Template\DefaultTemplateReader">
+        <arguments>
+            <argument name="logger" xsi:type="object">Hryvinskyi\EmailTemplateEditor\Logger\Logger</argument>
+        </arguments>
+    </type>
+    <type name="Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateListLoader">
+        <arguments>
+            <argument name="logger" xsi:type="object">Hryvinskyi\EmailTemplateEditor\Logger\Logger</argument>
+        </arguments>
+    </type>
+    <type name="Hryvinskyi\EmailTemplateEditor\Model\Template\EditorTemplateLoader">
         <arguments>
             <argument name="logger" xsi:type="object">Hryvinskyi\EmailTemplateEditor\Logger\Logger</argument>
         </arguments>

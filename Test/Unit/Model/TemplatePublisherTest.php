@@ -10,19 +10,20 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateVersionInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateVersionInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\ScheduleConflictDetectorInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateVersionRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\PublicationScopeLockInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\TransactionInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplatePublisher;
 use Magento\Backend\Model\Auth\Session as AuthSession;
+use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Stdlib\DateTime\DateTime;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
-use Psr\Log\LoggerInterface;
 
 /**
  * Publishing, seen through the one rule it is responsible for: a template and store hold at most
@@ -36,9 +37,33 @@ class TemplatePublisherTest extends TestCase
     private const IDENTIFIER = 'sales_email_order_template';
     private const STORE_ID = 3;
 
-    private TemplateOverrideRepositoryInterface&MockObject $overrideRepository;
-    private LoggerInterface&MockObject $logger;
+    /**
+     * The override repository the publisher reads and writes
+     *
+     * @var MockObject
+     * @phpstan-var TemplateOverrideRepositoryInterface&MockObject
+     */
+    private MockObject $overrideRepository;
+
+    /**
+     * The version repository the publisher counts and stores versions in
+     *
+     * @var MockObject
+     * @phpstan-var TemplateVersionRepositoryInterface&MockObject
+     */
+    private MockObject $versionRepository;
+
+    /**
+     * @var TemplatePublisher
+     */
     private TemplatePublisher $publisher;
+
+    /**
+     * What publishing did, in order: the transaction, the lock and the reads that decide a version
+     *
+     * @var string[]
+     */
+    private array $steps = [];
 
     /**
      * Entity id to that row's stored columns — the table this test publishes into
@@ -57,10 +82,13 @@ class TemplatePublisherTest extends TestCase
     protected function setUp(): void
     {
         $this->overrideRepository = $this->createMock(TemplateOverrideRepositoryInterface::class);
-        $this->logger = $this->createMock(LoggerInterface::class);
 
         $this->overrideRepository->method('getById')->willReturnCallback(
-            fn (int $entityId): TemplateOverrideInterface => $this->entities[$entityId]
+            function (int $entityId): TemplateOverrideInterface {
+                $this->steps[] = 'read ' . $entityId;
+
+                return $this->entities[$entityId];
+            }
         );
         $this->overrideRepository->method('getUndatedPublishedRegardlessOfState')->willReturnCallback(
             fn (string $identifier, int $storeId): ?TemplateOverrideInterface
@@ -75,8 +103,32 @@ class TemplatePublisherTest extends TestCase
         );
         $this->overrideRepository->method('save')->willReturnArgument(0);
 
-        $versionRepository = $this->createMock(TemplateVersionRepositoryInterface::class);
-        $versionRepository->method('getNextVersionNumber')->willReturn(1);
+        $this->versionRepository = $this->createMock(TemplateVersionRepositoryInterface::class);
+        $this->versionRepository->method('getNextVersionNumber')->willReturnCallback(
+            function (): int {
+                $this->steps[] = 'count versions';
+
+                return 1;
+            }
+        );
+
+        $transaction = $this->createMock(TransactionInterface::class);
+        $transaction->method('run')->willReturnCallback(
+            function (callable $work): mixed {
+                $this->steps[] = 'begin';
+                $result = $work();
+                $this->steps[] = 'commit';
+
+                return $result;
+            }
+        );
+
+        $scopeLock = $this->createMock(PublicationScopeLockInterface::class);
+        $scopeLock->method('lockScopeOf')->willReturnCallback(
+            function (int $entityId): void {
+                $this->steps[] = 'lock scope of ' . $entityId;
+            }
+        );
 
         $versionFactory = $this->mockFactory(TemplateVersionInterfaceFactory::class);
         $versionFactory->method('create')->willReturnCallback(
@@ -94,13 +146,13 @@ class TemplatePublisherTest extends TestCase
 
         $this->publisher = new TemplatePublisher(
             $this->overrideRepository,
-            $versionRepository,
+            $this->versionRepository,
             $versionFactory,
-            $this->mockFactory(TemplateOverrideInterfaceFactory::class),
             $this->createMock(ScheduleConflictDetectorInterface::class),
             $authSession,
             $dateTime,
-            $this->logger
+            $transaction,
+            $scopeLock
         );
     }
 
@@ -120,7 +172,6 @@ class TemplatePublisherTest extends TestCase
         $this->givenRow(5, TemplateOverrideInterface::STATUS_DRAFT);
 
         $this->overrideRepository->expects(self::never())->method('getImmediatePublished');
-        $this->logger->expects(self::never())->method('error');
 
         self::assertSame(5, $this->publisher->publish(5));
         self::assertSame([5], array_keys($this->undatedPublishedRows()));
@@ -155,6 +206,46 @@ class TemplatePublisherTest extends TestCase
         $this->publisher->publish(5);
 
         self::assertSame([7, 5], array_keys($this->rows), 'The slot is per template and store.');
+    }
+
+    /**
+     * A publication locks its template and store, inside its own transaction, before it reads
+     *
+     * Version numbers are counted per template and store. Taking the lock that every publication
+     * of the same template and store takes before the override is read and the versions are
+     * counted is what keeps two publications from counting the same number.
+     *
+     * @return void
+     */
+    public function testAPublicationLocksItsTemplateAndStoreBeforeReadingAnything(): void
+    {
+        $this->givenRow(5, TemplateOverrideInterface::STATUS_DRAFT);
+
+        $this->publisher->publish(5);
+
+        self::assertSame(['begin', 'lock scope of 5', 'read 5'], array_slice($this->steps, 0, 3));
+        self::assertSame(['count versions', 'commit'], array_values(array_intersect(
+            $this->steps,
+            ['count versions', 'commit']
+        )));
+    }
+
+    /**
+     * A version that cannot be saved fails the publication instead of being skipped
+     *
+     * @return void
+     */
+    public function testAVersionThatCannotBeSavedFailsThePublication(): void
+    {
+        $this->givenRow(5, TemplateOverrideInterface::STATUS_DRAFT);
+        $this->versionRepository->method('save')->willThrowException(
+            new CouldNotSaveException(__('Could not save template version: disk full'))
+        );
+        $this->overrideRepository->expects(self::never())->method('save');
+
+        $this->expectException(CouldNotSaveException::class);
+
+        $this->publisher->publish(5);
     }
 
     /**
@@ -224,28 +315,28 @@ class TemplatePublisherTest extends TestCase
         $entity = $this->createMock(TemplateOverrideInterface::class);
         $entity->method('getEntityId')->willReturn($entityId);
 
-        foreach (
-            [
-                'getStatus' => TemplateOverrideInterface::STATUS,
-                'getIsActive' => TemplateOverrideInterface::IS_ACTIVE,
-                'getTemplateIdentifier' => TemplateOverrideInterface::TEMPLATE_IDENTIFIER,
-                'getStoreId' => TemplateOverrideInterface::STORE_ID,
-                'getActiveFrom' => TemplateOverrideInterface::ACTIVE_FROM,
-                'getActiveTo' => TemplateOverrideInterface::ACTIVE_TO,
-            ] as $getter => $column
-        ) {
+        $getters = [
+            'getStatus' => TemplateOverrideInterface::STATUS,
+            'getIsActive' => TemplateOverrideInterface::IS_ACTIVE,
+            'getTemplateIdentifier' => TemplateOverrideInterface::TEMPLATE_IDENTIFIER,
+            'getStoreId' => TemplateOverrideInterface::STORE_ID,
+            'getActiveFrom' => TemplateOverrideInterface::ACTIVE_FROM,
+            'getActiveTo' => TemplateOverrideInterface::ACTIVE_TO,
+        ];
+
+        foreach ($getters as $getter => $column) {
             $entity->method($getter)->willReturnCallback(
                 fn () => $this->rows[$entityId][$column] ?? null
             );
         }
 
-        foreach (
-            [
-                'setStatus' => TemplateOverrideInterface::STATUS,
-                'setActiveFrom' => TemplateOverrideInterface::ACTIVE_FROM,
-                'setActiveTo' => TemplateOverrideInterface::ACTIVE_TO,
-            ] as $setter => $column
-        ) {
+        $setters = [
+            'setStatus' => TemplateOverrideInterface::STATUS,
+            'setActiveFrom' => TemplateOverrideInterface::ACTIVE_FROM,
+            'setActiveTo' => TemplateOverrideInterface::ACTIVE_TO,
+        ];
+
+        foreach ($setters as $setter => $column) {
             $entity->method($setter)->willReturnCallback(
                 function ($value) use ($entityId, $column, $entity): TemplateOverrideInterface {
                     $this->rows[$entityId][$column] = $value;
@@ -302,8 +393,9 @@ class TemplatePublisherTest extends TestCase
      * compiled does not exist at all and only addMethods() can declare it. A clean recompile
      * flips which case applies, so the branch is picked at runtime.
      *
-     * @param class-string $factoryClass
-     * @return MockObject
+     * @template T of object
+     * @param class-string<T> $factoryClass
+     * @return T&MockObject
      */
     private function mockFactory(string $factoryClass): MockObject
     {

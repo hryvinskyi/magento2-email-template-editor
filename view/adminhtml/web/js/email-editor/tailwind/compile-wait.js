@@ -32,7 +32,7 @@ define([], function () {
          * @param {{slowAfter: number, giveUpAfter: number}} limits milliseconds
          * @param {{set: function(Function, number): *, clear: function(*): void}} timers
          * @param {{slow: Function, answered: Function, gaveUp: Function}} outcome
-         * @return {void}
+         * @return {Function} Cancels the wait.
          */
         wait: function (onAnswer, limits, timers, outcome) {
             var finished = false,
@@ -69,6 +69,10 @@ define([], function () {
             onAnswer(function () {
                 finish(outcome.answered);
             });
+
+            return function () {
+                finish(function () {});
+            };
         }
     };
 });

@@ -37,6 +37,7 @@ function createCompiler() {
 
     return {
         compiles: compiles,
+        failed: false,
 
         /**
          * @return {void}
@@ -94,7 +95,7 @@ function createCompiler() {
          * @return {boolean}
          */
         hasCompileFailed: function () {
-            return false;
+            return this.failed;
         },
 
         /**
@@ -116,8 +117,10 @@ function createCompiler() {
 function setUp(options) {
     var settings = options || {},
         ko = koStub.create(),
+        panelOperation = harness.loadPureModule('email-editor/panel-operation.js'),
         ajax = magentoStub.createAjax(),
         browser = browserStub.create(),
+        registry = magentoStub.createRegistry(),
         compiler = createCompiler(),
         alerts = [],
         draftManager = {
@@ -130,6 +133,9 @@ function setUp(options) {
             reschedule: function () {
                 this.rescheduled++;
             },
+            isDirty: function () {
+                return false;
+            },
             getGeneration: function () {
                 return this.generation;
             },
@@ -137,22 +143,29 @@ function setUp(options) {
                 return undefined;
             },
             markDirty: function () {
-                return undefined;
+                this.generation++;
             }
         },
         content = {value: '<p class="m-2">Hello</p>'},
-        jquery = {
+        jquery = Object.assign(function () {
+            // No element of the page exists here: every lookup finds nothing and reads no value.
+            return {
+                find: function () {
+                    return {val: function () { return undefined; }};
+                }
+            };
+        }, {
             ajax: ajax.jquery.ajax,
+            Deferred: magentoStub.createDeferred,
             mage: {__: magentoStub.translate}
-        },
+        }),
         Editor = harness.loadStubbedModule(
             'email-editor.js',
             {
-                underscore: {},
                 uiComponent: magentoStub.createComponentClass(ko),
                 ko: ko,
                 jquery: jquery,
-                uiRegistry: magentoStub.createRegistry(),
+                uiRegistry: registry,
                 'Hryvinskyi_EmailTemplateEditor/js/email-editor/tailwind-compiler': compiler,
                 'Magento_Ui/js/modal/alert': function (config) {
                     alerts.push(config);
@@ -165,7 +178,14 @@ function setUp(options) {
                 'Hryvinskyi_EmailTemplateEditor/js/email-editor/draft-payload':
                     harness.loadPureModule('email-editor/draft-payload.js'),
                 'Hryvinskyi_EmailTemplateEditor/js/email-editor/html-text':
-                    harness.loadPureModule('email-editor/html-text.js')
+                    harness.loadPureModule('email-editor/html-text.js'),
+                'Hryvinskyi_EmailTemplateEditor/js/email-editor/panel-state':
+                    harness.loadPureModule('email-editor/panel-state.js'),
+                'Hryvinskyi_EmailTemplateEditor/js/email-editor/panel-operation': panelOperation,
+                'Hryvinskyi_EmailTemplateEditor/js/email-editor/editor-panels':
+                    harness.loadStubbedModule('email-editor/editor-panels.js', {
+                        'Hryvinskyi_EmailTemplateEditor/js/email-editor/panel-operation': panelOperation
+                    })
             },
             browser.globals()
         ),
@@ -174,8 +194,12 @@ function setUp(options) {
         previewContent = [];
 
     ['statusBarText', 'tailwindCssOutput', 'currentTemplateId', 'viewingDefault', 'currentTemplateStatus',
-        'subject', 'selectedProvider', 'selectedEntityId', 'hasDraft', 'sendTestEmailAddress',
-        'sendTestEmailFeedback', 'sendTestEmailHasError', 'sendTestEmailSending'
+        'subject', 'selectedProvider', 'selectedEntityId', 'hasDraft', 'sendTestEmailAddress', 'storeId',
+        'hasPublished', 'isLegacySeed', 'legacyLabel', 'isOverrideActive',
+        'sendTestEmailFeedback', 'sendTestEmailHasError', 'sendTestEmailSending',
+        'confirmModalVisible', 'confirmModalTitle', 'confirmModalMessage', 'confirmModalDetail', 'confirmModalAction',
+        'confirmModalType', 'confirmModalNotice', 'entitySearchQuery', 'busyCount', 'showDraftBadge', 'showScheduleBadge',
+        'showExpiredBadge', 'showDraftActions', 'publicationWindow', 'publicationActiveTo'
     ].forEach(function (name) {
         editor[name] = ko.observable('');
     });
@@ -185,8 +209,18 @@ function setUp(options) {
     editor.currentTemplateStatus('draft');
     editor.selectedProvider('mock');
     editor.hasDraft(false);
-    editor.isReadOnly = ko.observable(false);
-    editor.urls = {saveDraft: 'save', publish: 'publish', preview: 'preview', sendTestEmail: 'send'};
+    editor.isReadOnly = function (override) {
+        if (arguments.length) {
+            this.readOnlyOverride = override;
+        }
+
+        return this.readOnlyOverride || this._isReadOnlyVersion();
+    };
+    editor.busyCount(0);
+    editor._pendingRequests = [];
+    editor._confirmedRequests = new Set();
+    editor.urls = {saveDraft: 'save', preview: 'preview', sendTestEmail: 'send', load: 'load',
+        deleteDraft: 'discard', reset: 'reset', toggleActive: 'toggle', livePublication: 'live'};
     editor._lastTailwindCss = '';
     editor._compileKey = null;
     editor._compilePromise = null;
@@ -203,6 +237,9 @@ function setUp(options) {
     editor.templateEditor = {
         getValue: function () {
             return content.value;
+        },
+        setValue: function (value) {
+            content.value = value;
         }
     };
     editor.themeEditor = {
@@ -231,11 +268,18 @@ function setUp(options) {
         return undefined;
     };
     editor._ajax = function (url, data, method) {
-        return ajax.jquery.ajax({url: url, data: data, type: method});
+        return this.trackRequest(ajax.jquery.ajax({url: url, data: data, type: method}));
+    };
+    editor._setScheduleDates = function () {};
+    editor.loadSampleDataProviders = function () {
+        return jquery.Deferred().resolve();
     };
 
     return {
         editor: editor,
+        ko: ko,
+        registry: registry,
+        browser: browser,
         ajax: ajax,
         compiler: compiler,
         clock: browser.clock,
@@ -253,6 +297,8 @@ function setUp(options) {
         }
     };
 }
+
+module.exports = setUp;
 
 test('a template stored without Tailwind CSS does not inherit the previous template\'s', function () {
     var env = setUp();
@@ -350,15 +396,25 @@ test('a save answered by the server with a fork points the editor at the working
     assertLike(env.draftManager.cleaned, [5], 'revision reported clean');
 });
 
-test('the save made on the way to publishing asks to write the published row', function () {
-    var env = setUp();
+test('a confirmed live edit is published by its own save even when newer buffers arrive during it', function () {
+    var env = setUp(),
+        requests;
 
     env.editor.currentTemplateStatus('published');
     env.editor.publishTemplate('ship it');
     env.compiler.last().answer('.m-2{}');
 
-    assertSame(env.ajax.last().options.url, 'save', 'first request of a publish');
-    assertSame(env.ajax.last().options.data.intent, 'publish', 'intent of that save');
+    assertLike([env.ajax.last().options.url, env.ajax.last().options.data.publish_now,
+        env.ajax.last().options.data.template_content, env.ajax.last().options.data.version_comment],
+    ['save', 1, '<p class="m-2">Hello</p>', 'ship it'], 'the confirmed edit and its comment travel together');
+    env.type('<p>Later edit</p>');
+    env.editor.onContentChange();
+    requests = env.ajax.count();
+    env.ajax.last().resolve({success: true, entity_id: 11, published: true, is_active: true});
+
+    assertSame(env.ajax.count(), requests, 'nothing is left to publish once the save has answered');
+    assertSame(env.editor.templateEditor.getValue(), '<p>Later edit</p>', 'newer edit remains in the buffer');
+    assertLike(env.draftManager.cleaned, [5], 'only the posted generation is marked clean');
 });
 
 test('a publish whose compile never answers publishes nothing and says why', function () {
@@ -406,4 +462,33 @@ test('a preview error from the server is shown as text, not run as markup', func
         '<div style="color:#eb5202;padding:20px;">Error: &lt;img src=x onerror=alert(1)&gt;</div>',
         'preview content'
     );
+});
+
+test('a refused publication shows another draft\'s name from the refusal as text', function () {
+    var env = setUp();
+
+    env.editor.currentTemplateStatus('published');
+    env.editor.publishTemplate('ship it');
+    env.compiler.last().answer('.m-2{}');
+    env.ajax.last().resolve({success: false,
+        message: 'Schedule conflicts detected with: <img src=x onerror=alert(1)>'});
+
+    assertSame(env.alerts[env.alerts.length - 1].content,
+        'Schedule conflicts detected with: &lt;img src=x onerror=alert(1)&gt;', 'alert content');
+});
+
+test('a refused schedule change shows another draft\'s name from the refusal as text', function () {
+    var env = setUp();
+
+    env.editor.editScheduleFrom = env.ko.observable('2031-01-01 00:00');
+    env.editor.editScheduleTo = env.ko.observable('2031-02-01 00:00');
+    env.editor.showEditScheduleModal = env.ko.observable(true);
+    env.editor.urls.updateSchedule = 'schedule';
+    env.editor._editScheduleEntityId = 11;
+    env.editor.applyEditSchedule();
+    env.ajax.last().resolve({success: false,
+        message: 'Schedule conflicts detected with: <b onmouseover=alert(1)>Spring</b>'});
+
+    assertSame(env.alerts[env.alerts.length - 1].content,
+        'Schedule conflicts detected with: &lt;b onmouseover=alert(1)&gt;Spring&lt;/b&gt;', 'alert content');
 });

@@ -7,12 +7,8 @@
 /**
  * Which stylesheet the compiler reads back out of its iframe.
  *
- * The iframe holds three kinds of <style>: the theme block the compiler writes for the bundle to
- * read, any <style> the template itself carries (baked into the content wrapper so its classes are
- * scanned), and the stylesheet the bundle appends. Only the last is output. The rule being proved
- * is that the stored stylesheet is exactly that output - reading the others stored the raw theme
- * and a copy of the template's own styles with every override, and let the output poll settle on
- * the theme block before the bundle had produced anything.
+ * The iframe holds the theme input and the stylesheet the bundle appends. Reading the theme
+ * would store the raw theme and could let the output poll settle before the bundle produces CSS.
  *
  * The document is a hand-built stand-in; what a real bundle writes is not reproduced here.
  */
@@ -24,10 +20,11 @@ var harness = require('./harness'),
     compiler = harness.loadStubbedModule('email-editor/tailwind-compiler.js', {
         jquery: {},
         'Hryvinskyi_EmailTemplateEditor/js/email-editor/tailwind/class-names':
-            harness.loadPureModule('email-editor/tailwind/class-names.js')
+            harness.loadPureModule('email-editor/tailwind/class-names.js'),
+        'Hryvinskyi_EmailTemplateEditor/js/email-editor/tailwind/attribute-value':
+            harness.loadPureModule('email-editor/tailwind/attribute-value.js')
     }),
-    HEAD = {id: '', parentNode: null},
-    WRAPPER = {id: 'tw-content', parentNode: {id: '', parentNode: null}};
+    HEAD = {id: '', parentNode: null};
 
 /**
  * A document holding the given <style> elements
@@ -52,27 +49,18 @@ function themeBlock() {
     return {id: 'ete-tw-theme', parentNode: HEAD, textContent: '@theme { --color-primary: red; } @layer x { .a{} }'};
 }
 
-/**
- * A <style> the template carries in its markup
- *
- * @return {Object}
- */
-function templateBlock() {
-    return {id: '', parentNode: {id: '', parentNode: WRAPPER}, textContent: '.text-red { color: red; }'};
-}
-
 test('only the stylesheet the bundle wrote is read back', function () {
     var bundle = {id: '', parentNode: HEAD, textContent: '@layer utilities { .m-2 { margin: .5rem; } }'};
 
     assertSame(
-        compiler._extractCss(documentWith([themeBlock(), templateBlock(), bundle])),
+        compiler._extractCss(documentWith([themeBlock(), bundle])),
         '@layer utilities { .m-2 { margin: .5rem; } }',
         'extracted stylesheet'
     );
 });
 
 test('before the bundle has written anything there is no output, however Tailwind-like the rest looks', function () {
-    var doc = documentWith([themeBlock(), templateBlock()]);
+    var doc = documentWith([themeBlock()]);
 
     assertSame(compiler._extractCss(doc), '', 'extracted stylesheet');
     assertTrue(compiler._bundleStyleMissing(doc), 'bundle reported missing');

@@ -14,10 +14,11 @@ use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride as TemplateOverrideResource;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride\Collection;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride\CollectionFactory;
+use Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindowInterface;
 use Magento\Framework\Exception\CouldNotDeleteException;
 use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Exception\NoSuchEntityException;
-use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
+use Magento\Framework\Model\AbstractModel;
 
 class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
 {
@@ -40,13 +41,13 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
      * @param TemplateOverrideFactory $overrideFactory
      * @param TemplateOverrideResource $resource
      * @param CollectionFactory $collectionFactory
-     * @param TimezoneInterface $timezone
+     * @param PublicationWindowInterface $window
      */
     public function __construct(
         private readonly TemplateOverrideFactory $overrideFactory,
         private readonly TemplateOverrideResource $resource,
         private readonly CollectionFactory $collectionFactory,
-        private readonly TimezoneInterface $timezone
+        private readonly PublicationWindowInterface $window
     ) {
     }
 
@@ -70,8 +71,10 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
      */
     public function save(TemplateOverrideInterface $override): TemplateOverrideInterface
     {
+        $model = $this->storedModel($override);
+
         try {
-            $this->resource->save($override);
+            $this->resource->save($model);
         } catch (\Exception $e) {
             throw new CouldNotSaveException(__('Could not save template override: %1', $e->getMessage()), $e);
         }
@@ -84,8 +87,10 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
      */
     public function delete(TemplateOverrideInterface $override): bool
     {
+        $model = $this->storedModel($override);
+
         try {
-            $this->resource->delete($override);
+            $this->resource->delete($model);
         } catch (\Exception $e) {
             throw new CouldNotDeleteException(__('Could not delete template override: %1', $e->getMessage()), $e);
         }
@@ -100,15 +105,13 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter('template_identifier', $identifier);
-        $collection->addFieldToFilter('store_id', $storeId);
+        $collection->addFieldToFilter('store_id', (string)$storeId);
         $collection->addFieldToFilter('status', $status);
-        $collection->addFieldToFilter('is_active', 1);
+        $collection->addFieldToFilter('is_active', '1');
         $collection->setOrder('entity_id', 'DESC');
         $collection->setPageSize(1);
 
-        $item = $collection->getFirstItem();
-
-        return $item->getEntityId() ? $item : null;
+        return $this->firstOrNull($collection);
     }
 
     /**
@@ -142,11 +145,11 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter('template_identifier', $identifier);
-        $collection->addFieldToFilter('store_id', $storeId);
+        $collection->addFieldToFilter('store_id', (string)$storeId);
         $collection->addFieldToFilter('status', TemplateOverrideInterface::STATUS_DRAFT);
 //        $collection->setOrder('updated_at', 'DESC');
 
-        return $collection->getItems();
+        return $this->overridesIn($collection);
     }
 
     /**
@@ -156,11 +159,11 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter('template_identifier', $identifier);
-        $collection->addFieldToFilter('store_id', $storeId);
+        $collection->addFieldToFilter('store_id', (string)$storeId);
         $collection->addFieldToFilter('status', TemplateOverrideInterface::STATUS_SCHEDULED);
         $collection->setOrder('scheduled_at', 'ASC');
 
-        return $collection->getItems();
+        return $this->overridesIn($collection);
     }
 
     /**
@@ -170,11 +173,11 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter('template_identifier', $identifier);
-        $collection->addFieldToFilter('store_id', $storeId);
+        $collection->addFieldToFilter('store_id', (string)$storeId);
         $collection->addFieldToFilter('status', TemplateOverrideInterface::STATUS_PUBLISHED);
 //        $collection->setOrder('updated_at', 'DESC');
 
-        return $collection->getItems();
+        return $this->overridesIn($collection);
     }
 
     /**
@@ -214,8 +217,8 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
 
         $grouped = [];
 
-        foreach ($collection->getItems() as $override) {
-            if ($allowedStatuses !== null && !isset($allowedStatuses[$override->getStatus()])) {
+        foreach ($this->overridesIn($collection) as $override) {
+            if ($allowedStatuses !== null && !isset($allowedStatuses[(string)$override->getStatus()])) {
                 continue;
             }
 
@@ -231,7 +234,7 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
     public function getImmediatePublished(string $identifier, int $storeId): ?TemplateOverrideInterface
     {
         $collection = $this->undatedPublished($identifier, $storeId);
-        $collection->addFieldToFilter(TemplateOverrideInterface::IS_ACTIVE, 1);
+        $collection->addFieldToFilter(TemplateOverrideInterface::IS_ACTIVE, '1');
         $this->takeOneDeterministically($collection);
 
         return $this->firstOrNull($collection);
@@ -257,10 +260,12 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter(TemplateOverrideInterface::TEMPLATE_IDENTIFIER, $identifier);
-        $collection->addFieldToFilter(TemplateOverrideInterface::STORE_ID, $storeId);
+        $collection->addFieldToFilter(TemplateOverrideInterface::STORE_ID, (string)$storeId);
         $collection->addFieldToFilter(TemplateOverrideInterface::STATUS, TemplateOverrideInterface::STATUS_PUBLISHED);
-        $collection->addFieldToFilter(TemplateOverrideInterface::IS_ACTIVE, 1);
-        $this->restrictToOpenWindow($collection, $this->timezone->date()->format('Y-m-d H:i:s'));
+        $collection->addFieldToFilter(TemplateOverrideInterface::IS_ACTIVE, '1');
+        // The store view's clock, the one its emails are sent on, read where every other window
+        // verdict of this module is judged.
+        $this->restrictToOpenWindow($collection, $this->window->now($storeId));
         $this->takeOneDeterministically($collection);
 
         return $this->firstOrNull($collection);
@@ -281,7 +286,7 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter(TemplateOverrideInterface::TEMPLATE_IDENTIFIER, $identifier);
-        $collection->addFieldToFilter(TemplateOverrideInterface::STORE_ID, $storeId);
+        $collection->addFieldToFilter(TemplateOverrideInterface::STORE_ID, (string)$storeId);
         $collection->addFieldToFilter(TemplateOverrideInterface::STATUS, TemplateOverrideInterface::STATUS_PUBLISHED);
         $collection->addFieldToFilter(TemplateOverrideInterface::ACTIVE_FROM, ['null' => true]);
         $collection->addFieldToFilter(TemplateOverrideInterface::ACTIVE_TO, ['null' => true]);
@@ -302,7 +307,43 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
     {
         $item = $collection->getFirstItem();
 
-        return $item->getEntityId() ? $item : null;
+        return $item instanceof TemplateOverrideInterface && $item->getEntityId() ? $item : null;
+    }
+
+    /**
+     * The overrides a collection loaded, keyed as the collection keys them
+     *
+     * The collection builds every item as an override; the check states that for the reader.
+     *
+     * @param Collection $collection
+     * @return array<int|string, TemplateOverrideInterface>
+     */
+    private function overridesIn(Collection $collection): array
+    {
+        return array_filter(
+            $collection->getItems(),
+            static fn (mixed $item): bool => $item instanceof TemplateOverrideInterface
+        );
+    }
+
+    /**
+     * The override as the model the resource model stores
+     *
+     * Every override this module builds is that model; another implementation cannot be stored here.
+     *
+     * @param TemplateOverrideInterface $override
+     * @return AbstractModel
+     * @throws \InvalidArgumentException When the override is not a stored model
+     */
+    private function storedModel(TemplateOverrideInterface $override): AbstractModel
+    {
+        if (!$override instanceof AbstractModel) {
+            throw new \InvalidArgumentException(
+                'A template override is stored as ' . AbstractModel::class . ', not as ' . $override::class . '.'
+            );
+        }
+
+        return $override;
     }
 
     /**

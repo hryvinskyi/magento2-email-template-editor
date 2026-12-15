@@ -13,6 +13,8 @@ use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\DirectiveReferenceParserInterfa
 use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\KnowledgeSerializerInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ReferenceValueWriterInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\VariableKnowledgeRegistryInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use InvalidArgumentException;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
@@ -43,6 +45,8 @@ use Throwable;
  */
 class SaveValue extends Action implements HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
@@ -53,6 +57,7 @@ class SaveValue extends Action implements HttpPostActionInterface
      * @param ReferenceValueWriterInterface $valueWriter
      * @param KnowledgeSerializerInterface $serializer
      * @param LoggerInterface $logger
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
@@ -61,7 +66,8 @@ class SaveValue extends Action implements HttpPostActionInterface
         private readonly VariableKnowledgeRegistryInterface $knowledgeRegistry,
         private readonly ReferenceValueWriterInterface $valueWriter,
         private readonly KnowledgeSerializerInterface $serializer,
-        private readonly LoggerInterface $logger
+        private readonly LoggerInterface $logger,
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -79,12 +85,12 @@ class SaveValue extends Action implements HttpPostActionInterface
         // something plausible here would hide the one case the writer has to refuse, and a change
         // written against a store view nobody can see reads, from the admin, as a save that did
         // nothing at all.
-        $storeId = (int)$this->getRequest()->getParam('store_id', 0);
-        $value = (string)$this->getRequest()->getParam('value', '');
+        $storeId = $this->intParam('store_id');
+        $value = $this->stringParam('value');
 
         try {
             $reference = $this->referenceParser->parse(
-                (string)$this->getRequest()->getParam('reference', '')
+                $this->stringParam('reference')
             );
         } catch (InvalidArgumentException) {
             return $resultJson->setData([
@@ -104,11 +110,14 @@ class SaveValue extends Action implements HttpPostActionInterface
             ]);
         } catch (LocalizedException $exception) {
             // Every refusal the writer makes arrives here, the missing-permission one included: it
-            // is worded to name what was missing, and that wording is the whole point of it, so it
-            // is passed on unchanged.
+            // is worded to name what was missing, so it is passed on unchanged. A write the
+            // database refused arrives here too, and is logged behind a plain message.
             return $resultJson->setData([
                 'success' => false,
-                'message' => $exception->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $exception,
+                    __('The value could not be changed. See the log for details.')
+                ),
             ]);
         } catch (Throwable $exception) {
             $this->logger->error(

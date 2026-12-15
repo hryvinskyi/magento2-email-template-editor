@@ -10,7 +10,6 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Block\Adminhtml;
 
 use Hryvinskyi\EmailTemplateEditor\Api\ConfigInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
 use Magento\Backend\Block\Template;
 use Magento\Backend\Block\Template\Context;
 use Magento\Store\Model\System\Store as SystemStore;
@@ -20,14 +19,12 @@ class Editor extends Template
     /**
      * @param Context $context
      * @param ConfigInterface $config
-     * @param ThemeRepositoryInterface $themeRepository
      * @param SystemStore $systemStore
-     * @param array<string, mixed> $data
+     * @param array<string,mixed> $data
      */
     public function __construct(
         Context $context,
         private readonly ConfigInterface $config,
-        private readonly ThemeRepositoryInterface $themeRepository,
         private readonly SystemStore $systemStore,
         array $data = []
     ) {
@@ -41,18 +38,17 @@ class Editor extends Template
      */
     public function getEditorConfig(): string
     {
-        $storeId = (int)$this->getRequest()->getParam('store', 0);
+        $store = $this->getRequest()->getParam('store', 0);
+        $storeId = is_numeric($store) ? (int)$store : 0;
         $legacyIdRaw = $this->getRequest()->getParam('legacy_id');
-        $selectedLegacyId = $legacyIdRaw !== null && $legacyIdRaw !== ''
-            ? (int)$legacyIdRaw
-            : null;
+        $selectedLegacyId = is_numeric($legacyIdRaw) ? (int)$legacyIdRaw : null;
+        $template = $this->getRequest()->getParam('template', '');
 
         $config = [
             'urls' => [
                 'loadList' => $this->getUrl('emaileditor/template/loadList'),
                 'load' => $this->getUrl('emaileditor/template/load'),
                 'saveDraft' => $this->getUrl('emaileditor/template/saveDraft'),
-                'publish' => $this->getUrl('emaileditor/template/publish'),
                 'deleteDraft' => $this->getUrl('emaileditor/template/deleteDraft'),
                 'reset' => $this->getUrl('emaileditor/template/reset'),
                 'preview' => $this->getUrl('emaileditor/template/preview'),
@@ -78,13 +74,14 @@ class Editor extends Template
                 'updateSchedule' => $this->getUrl('emaileditor/template/updateSchedule'),
                 'sendTestEmail' => $this->getUrl('emaileditor/template/sendTestEmail'),
                 'toggleActive' => $this->getUrl('emaileditor/template/toggleActive'),
+                'livePublication' => $this->getUrl('emaileditor/template/livePublication'),
                 'knowledgeDescribe' => $this->getUrl('emaileditor/knowledge/describe'),
                 'knowledgeSaveValue' => $this->getUrl('emaileditor/knowledge/saveValue'),
             ],
             'storeId' => $storeId,
             'stores' => $this->getStoreList(),
             'formKey' => $this->getFormKey(),
-            'selectedTemplate' => (string)$this->getRequest()->getParam('template', ''),
+            'selectedTemplate' => is_scalar($template) ? (string)$template : '',
             'selectedLegacyId' => $selectedLegacyId,
             'isEnabled' => $this->config->isEnabled($storeId),
         ];
@@ -108,18 +105,18 @@ class Editor extends Template
     /**
      * Recursively collect store-view leaves from the nested option structure
      *
-     * getStoreValuesForForm() returns a tree (website => group => store views) where the
-     * individual store views are nested inside the parent entries' "value" arrays. Walk the
-     * tree and keep only the leaves whose "value" is a numeric store id.
+     * The store system answers a tree (website => group => store views) where the individual
+     * store views are nested inside the parent entries' "value" arrays. Walk the tree and keep
+     * only the leaves whose "value" is a numeric store id.
      *
-     * @param array<int, array<string, mixed>> $options
-     * @param array<int, array{id: int, name: string}> $stores
+     * @param array<mixed> $options
+     * @param array<int,array{id:int,name:string}> $stores
      * @return void
      */
     private function collectStoreOptions(array $options, array &$stores): void
     {
         foreach ($options as $item) {
-            if (!isset($item['value'])) {
+            if (!is_array($item) || !isset($item['value'])) {
                 continue;
             }
 
@@ -129,9 +126,11 @@ class Editor extends Template
             }
 
             if (is_numeric($item['value'])) {
+                $label = $item['label'] ?? '';
+                $label = is_scalar($label) || $label instanceof \Stringable ? (string)$label : '';
                 $stores[] = [
                     'id' => (int)$item['value'],
-                    'name' => trim(str_replace("\xc2\xa0", ' ', (string)$item['label'])),
+                    'name' => trim(str_replace("\xc2\xa0", ' ', $label)),
                 ];
             }
         }

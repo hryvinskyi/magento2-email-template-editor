@@ -9,29 +9,37 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplatePublisherInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
+use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 
+/**
+ * Publishes or schedules a draft by its id
+ *
+ * Answers whether it succeeded, the published row's id and a message.
+ */
 class Publish extends Action implements HttpPostActionInterface
 {
+    use ReadsRequestParameters;
+
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param TemplatePublisherInterface $templatePublisher
-     * @param TemplateOverrideRepositoryInterface $overrideRepository
+     * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
         private readonly TemplatePublisherInterface $templatePublisher,
-        private readonly TemplateOverrideRepositoryInterface $overrideRepository
+        private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
@@ -46,9 +54,9 @@ class Publish extends Action implements HttpPostActionInterface
         $resultJson = $this->resultJsonFactory->create();
 
         try {
-            $entityId = (int)$this->getRequest()->getParam('entity_id', 0);
-            $versionComment = $this->getRequest()->getParam('version_comment');
-            $scheduledAt = $this->getRequest()->getParam('scheduled_at');
+            $entityId = $this->intParam('entity_id');
+            $versionCommentValue = $this->optionalStringParam('version_comment');
+            $scheduledAt = $this->optionalStringParam('scheduled_at');
 
             if (!$entityId) {
                 return $resultJson->setData([
@@ -57,12 +65,10 @@ class Publish extends Action implements HttpPostActionInterface
                 ]);
             }
 
-            $versionCommentValue = $versionComment !== null && $versionComment !== '' ? (string)$versionComment : null;
-
-            if ($scheduledAt !== null && $scheduledAt !== '') {
-                $scheduledTime = strtotime((string)$scheduledAt);
+            if ($scheduledAt !== null) {
+                $scheduledTime = strtotime($scheduledAt);
                 if ($scheduledTime !== false && $scheduledTime > time()) {
-                    $this->templatePublisher->schedulePublish($entityId, (string)$scheduledAt, $versionCommentValue);
+                    $this->templatePublisher->schedulePublish($entityId, $scheduledAt, $versionCommentValue);
 
                     return $resultJson->setData([
                         'success' => true,
@@ -81,7 +87,10 @@ class Publish extends Action implements HttpPostActionInterface
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $this->failureWording->explain(
+                    $e,
+                    __('The template could not be published. See the log for details.')
+                ),
             ]);
         }
     }

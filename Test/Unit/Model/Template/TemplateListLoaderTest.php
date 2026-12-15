@@ -7,72 +7,67 @@
 
 declare(strict_types=1);
 
-namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model;
+namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model\Template;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\LegacyTemplateRepositoryInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\PluginBypassFlagInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateAreaResolverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
-use Hryvinskyi\EmailTemplateEditor\Model\TemplateLoader;
+use Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateCatalogueInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateListLoader;
 use Magento\Email\Model\BackendTemplate;
-use Magento\Email\Model\Template;
-use Magento\Email\Model\Template\Config as EmailConfig;
-use Magento\Email\Model\TemplateFactory;
-use Magento\Framework\Filesystem;
-use Magento\Framework\Filesystem\Directory\ReadFactory;
-use Magento\Store\Model\App\Emulation;
 use PHPUnit\Framework\MockObject\MockObject;
-use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
-class TemplateLoaderTest extends TestCase
+class TemplateListLoaderTest extends TemplateListTestCase
 {
-    private const TEMPLATE_ID = 'sales_email_order_template';
-    private const OTHER_TEMPLATE_ID = 'customer_password_reset_password_template';
-
-    private EmailConfig&MockObject $emailConfig;
-    private TemplateOverrideRepositoryInterface&MockObject $overrideRepository;
-    private TemplateAreaResolverInterface&MockObject $areaResolver;
-    private MockObject $templateFactory;
-    private LoggerInterface&MockObject $logger;
-    private PluginBypassFlagInterface&MockObject $pluginBypassFlag;
-    private LegacyTemplateRepositoryInterface&MockObject $legacyRepository;
-    private TemplateLoader $loader;
+    /**
+     * @var MockObject
+     * @phpstan-var TemplateCatalogueInterface&MockObject
+     */
+    private MockObject $catalogue;
+    /**
+     * @var MockObject
+     * @phpstan-var TemplateOverrideRepositoryInterface&MockObject
+     */
+    private MockObject $overrideRepository;
+    /**
+     * @var MockObject
+     * @phpstan-var LegacyTemplateRepositoryInterface&MockObject
+     */
+    private MockObject $legacyRepository;
+    /**
+     * @var MockObject
+     * @phpstan-var LoggerInterface&MockObject
+     */
+    private MockObject $logger;
+    /**
+     * @var TemplateListLoader
+     */
+    private TemplateListLoader $loader;
 
     protected function setUp(): void
     {
-        $this->emailConfig = $this->createMock(EmailConfig::class);
+        $this->catalogue = $this->createMock(TemplateCatalogueInterface::class);
         $this->overrideRepository = $this->createMock(TemplateOverrideRepositoryInterface::class);
-        $this->areaResolver = $this->createMock(TemplateAreaResolverInterface::class);
-        $this->logger = $this->createMock(LoggerInterface::class);
-        $this->pluginBypassFlag = $this->createMock(PluginBypassFlagInterface::class);
         $this->legacyRepository = $this->createMock(LegacyTemplateRepositoryInterface::class);
+        $this->logger = $this->createMock(LoggerInterface::class);
+        $areaResolver = $this->createMock(TemplateAreaResolverInterface::class);
+        $areaResolver->method('resolve')->willReturn('frontend');
+        $this->catalogue->method('getModuleName')->willReturn('Magento_Sales');
 
-        $this->templateFactory = $this->mockFactory(TemplateFactory::class);
-
-        $this->areaResolver->method('resolve')->willReturn('frontend');
-        $this->emailConfig->method('parseTemplateIdParts')
-            ->willReturnCallback(static fn (string $id): array => ['templateId' => $id, 'theme' => null]);
-        $this->emailConfig->method('getTemplateFilename')->willReturn('');
-
-        $this->loader = new TemplateLoader(
-            $this->emailConfig,
+        $this->loader = new TemplateListLoader(
+            $this->catalogue,
             $this->overrideRepository,
-            $this->areaResolver,
-            $this->templateFactory,
-            $this->createMock(Filesystem::class),
-            $this->createMock(ReadFactory::class),
-            $this->logger,
-            $this->pluginBypassFlag,
-            $this->createMock(Emulation::class),
-            $this->legacyRepository
+            $areaResolver,
+            $this->legacyRepository,
+            $this->logger
         );
     }
 
     public function testOverridesAreOrderedByStatusThenScopeThenRowRegardlessOfFetchOrder(): void
     {
-        $this->emailConfig->method('getAvailableTemplates')->willReturn($this->availableTemplates());
+        $this->catalogue->method('getTemplates')->willReturn($this->availableTemplates());
 
         // Deliberately shuffled: the batched fetch makes no ordering promise at all.
         $rows = [
@@ -104,7 +99,7 @@ class TemplateLoaderTest extends TestCase
 
     public function testUndatedScheduledOverrideSortsBeforeADatedOne(): void
     {
-        $this->emailConfig->method('getAvailableTemplates')->willReturn($this->availableTemplates());
+        $this->catalogue->method('getTemplates')->willReturn($this->availableTemplates());
         $this->overrideRepository->method('getOverridesForIdentifiers')->willReturn([
             self::TEMPLATE_ID => [
                 $this->override(1, 0, TemplateOverrideInterface::STATUS_SCHEDULED, '2026-01-01 00:00:00'),
@@ -120,7 +115,7 @@ class TemplateLoaderTest extends TestCase
 
     public function testStoreZeroIsTheOnlyScopeWhenNoStoreViewIsSelected(): void
     {
-        $this->emailConfig->method('getAvailableTemplates')->willReturn($this->availableTemplates());
+        $this->catalogue->method('getTemplates')->willReturn($this->availableTemplates());
         $this->overrideRepository->expects(self::once())
             ->method('getOverridesForIdentifiers')
             ->with(self::anything(), [0], self::anything(), self::anything())
@@ -132,7 +127,7 @@ class TemplateLoaderTest extends TestCase
 
     public function testTheWholeTemplateListIsLookedUpInOneCall(): void
     {
-        $this->emailConfig->method('getAvailableTemplates')->willReturn($this->availableTemplates());
+        $this->catalogue->method('getTemplates')->willReturn($this->availableTemplates());
 
         $this->overrideRepository->expects(self::once())
             ->method('getOverridesForIdentifiers')
@@ -153,7 +148,7 @@ class TemplateLoaderTest extends TestCase
 
     public function testTheLookupSelectsTheSummaryFieldsAndNoneOfTheLargeColumns(): void
     {
-        $this->emailConfig->method('getAvailableTemplates')->willReturn($this->availableTemplates());
+        $this->catalogue->method('getTemplates')->willReturn($this->availableTemplates());
         $this->legacyRepository->method('getByOrigCodes')->willReturn([]);
 
         $requestedFields = null;
@@ -171,8 +166,7 @@ class TemplateLoaderTest extends TestCase
         self::assertIsArray($requestedFields);
         self::assertNotEmpty($requestedFields, 'An unrestricted select drags three MEDIUMTEXT columns.');
 
-        foreach (
-            [
+        foreach ([
                 TemplateOverrideInterface::ENTITY_ID,
                 TemplateOverrideInterface::STORE_ID,
                 TemplateOverrideInterface::STATUS,
@@ -186,25 +180,22 @@ class TemplateLoaderTest extends TestCase
                 TemplateOverrideInterface::CREATED_AT,
                 TemplateOverrideInterface::UPDATED_AT,
                 TemplateOverrideInterface::IS_ACTIVE,
-            ] as $field
-        ) {
+            ] as $field) {
             self::assertContains($field, $requestedFields, 'The sidebar summary reads ' . $field . '.');
         }
 
-        foreach (
-            [
+        foreach ([
                 TemplateOverrideInterface::TEMPLATE_CONTENT,
                 TemplateOverrideInterface::CUSTOM_CSS,
                 TemplateOverrideInterface::TAILWIND_CSS,
-            ] as $field
-        ) {
+            ] as $field) {
             self::assertNotContains($field, $requestedFields, 'The sidebar summary never reads ' . $field . '.');
         }
     }
 
     public function testAFailedOverrideLookupIsLoggedAndStillYieldsEveryTemplate(): void
     {
-        $this->emailConfig->method('getAvailableTemplates')->willReturn($this->availableTemplates());
+        $this->catalogue->method('getTemplates')->willReturn($this->availableTemplates());
         $this->overrideRepository->method('getOverridesForIdentifiers')
             ->willThrowException(new \RuntimeException('connection lost'));
         $this->legacyRepository->method('getByOrigCodes')->willReturn([]);
@@ -228,7 +219,7 @@ class TemplateLoaderTest extends TestCase
 
     public function testLegacyRowsComeFromTheBatchedLookupAndAreNotReloadedPerRow(): void
     {
-        $this->emailConfig->method('getAvailableTemplates')->willReturn($this->availableTemplates());
+        $this->catalogue->method('getTemplates')->willReturn($this->availableTemplates());
         $this->overrideRepository->method('getOverridesForIdentifiers')->willReturn([]);
 
         // template_code and the timestamps are column reads served by __call, not declared
@@ -261,121 +252,27 @@ class TemplateLoaderTest extends TestCase
         self::assertSame('2026-03-01 09:00:00', $overrides[0]['updated_at']);
     }
 
-    public function testTheTemplateListIsReadOnceAndItsLabelsAreReusedForSingleTemplateLoads(): void
-    {
-        $this->emailConfig->expects(self::once())
-            ->method('getAvailableTemplates')
-            ->willReturn($this->availableTemplates());
-        $this->overrideRepository->method('getOverridesForIdentifiers')->willReturn([]);
-        $this->legacyRepository->method('getByOrigCodes')->willReturn([]);
-        $this->templateFactory->method('create')->willReturn($this->createMock(Template::class));
-
-        $this->loader->loadTemplateList(0);
-
-        self::assertSame(
-            'New Order',
-            $this->loader->loadTemplate(self::TEMPLATE_ID, 0, null, true)['label']
-        );
-        self::assertSame(
-            'Reset Password',
-            $this->loader->loadTemplate(self::OTHER_TEMPLATE_ID, 0, null, true)['label']
-        );
-    }
-
-    public function testAnUnknownIdentifierLabelsAsItself(): void
-    {
-        $this->emailConfig->method('getAvailableTemplates')->willReturn($this->availableTemplates());
-        $this->templateFactory->method('create')->willReturn($this->createMock(Template::class));
-
-        self::assertSame(
-            'not_a_registered_template',
-            $this->loader->loadTemplate('not_a_registered_template', 0, null, true)['label']
-        );
-    }
-
-    public function testResetStateDropsTheMemoisedTemplateList(): void
-    {
-        $this->emailConfig->expects(self::exactly(2))
-            ->method('getAvailableTemplates')
-            ->willReturn($this->availableTemplates());
-        $this->overrideRepository->method('getOverridesForIdentifiers')->willReturn([]);
-        $this->legacyRepository->method('getByOrigCodes')->willReturn([]);
-
-        $this->loader->loadTemplateList(0);
-        $this->loader->_resetState();
-        $this->loader->loadTemplateList(0);
-    }
-
-    /**
-     * Mock a DI-compiler-generated factory whether or not it has been generated yet
-     *
-     * The root package autoloads generated/code, so a factory that has already been compiled is a
-     * real class here and its create() must be stubbed with onlyMethods(); one that has not been
-     * compiled does not exist at all and only addMethods() can declare it. Both states occur on a
-     * working checkout, and a clean recompile flips them, so the branch is picked at runtime.
-     *
-     * @param class-string $factoryClass
-     * @return MockObject
-     */
-    private function mockFactory(string $factoryClass): MockObject
-    {
-        $builder = $this->getMockBuilder($factoryClass)->disableOriginalConstructor();
-
-        return method_exists($factoryClass, 'create')
-            ? $builder->onlyMethods(['create'])->getMock()
-            : $builder->addMethods(['create'])->getMock();
-    }
-
-    /**
-     * The two-entry template list every test runs against
-     *
-     * @return array<int, array{value: string, label: string, group: string}>
-     */
-    private function availableTemplates(): array
-    {
-        return [
-            ['value' => self::TEMPLATE_ID, 'label' => 'New Order', 'group' => 'Sales'],
-            ['value' => self::OTHER_TEMPLATE_ID, 'label' => 'Reset Password', 'group' => 'Customer'],
-        ];
-    }
-
-    /**
-     * Build an override row carrying only what the sidebar order depends on
-     *
-     * @param int $entityId
-     * @param int $storeId
-     * @param string $status
-     * @param string|null $scheduledAt
-     * @return TemplateOverrideInterface&MockObject
-     */
-    private function override(
-        int $entityId,
-        int $storeId,
-        string $status,
-        ?string $scheduledAt = null
-    ): TemplateOverrideInterface&MockObject {
-        $override = $this->createMock(TemplateOverrideInterface::class);
-        $override->method('getEntityId')->willReturn($entityId);
-        $override->method('getStoreId')->willReturn($storeId);
-        $override->method('getStatus')->willReturn($status);
-        $override->method('getScheduledAt')->willReturn($scheduledAt);
-
-        return $override;
-    }
-
     /**
      * Pull one template's override children out of the grouped sidebar payload
      *
      * @param array<string, array<int, array<string, mixed>>> $grouped
      * @param string $identifier
-     * @return array<int, array<string, mixed>>
+     * @return array<int, array<mixed>>
      */
     private function overridesOf(array $grouped, string $identifier): array
     {
         foreach ($grouped as $entries) {
             foreach ($entries as $entry) {
                 if ($entry['id'] === $identifier) {
-                    return $entry['overrides'];
+                    self::assertIsArray($entry['overrides']);
+                    $overrides = [];
+
+                    foreach ($entry['overrides'] as $override) {
+                        self::assertIsArray($override);
+                        $overrides[] = $override;
+                    }
+
+                    return $overrides;
                 }
             }
         }

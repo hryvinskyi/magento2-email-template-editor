@@ -5,7 +5,6 @@
  */
 
 define([
-    'underscore',
     'uiComponent',
     'ko',
     'jquery',
@@ -16,9 +15,11 @@ define([
     'Hryvinskyi_EmailTemplateEditor/js/email-editor/tailwind/compile-wait',
     'Hryvinskyi_EmailTemplateEditor/js/email-editor/custom-data-skeleton',
     'Hryvinskyi_EmailTemplateEditor/js/email-editor/draft-payload',
-    'Hryvinskyi_EmailTemplateEditor/js/email-editor/html-text'
+    'Hryvinskyi_EmailTemplateEditor/js/email-editor/html-text',
+    'Hryvinskyi_EmailTemplateEditor/js/email-editor/panel-state',
+    'Hryvinskyi_EmailTemplateEditor/js/email-editor/panel-operation',
+    'Hryvinskyi_EmailTemplateEditor/js/email-editor/editor-panels'
 ], function (
-    _,
     Component,
     ko,
     $,
@@ -29,9 +30,19 @@ define([
     compileWait,
     customDataSkeleton,
     draftPayload,
-    htmlText
+    htmlText,
+    panelState,
+    panelOperation,
+    editorPanels
 ) {
     'use strict';
+
+    var menuActions = new Map([
+        ['previewInNewTab', 'previewInNewTab'],
+        ['openVersionHistory', 'openVersionHistory'],
+        ['deleteDraft', 'discardDraft'],
+        ['resetTemplate', 'resetTemplate']
+    ]);
 
     return Component.extend({
         defaults: {
@@ -122,9 +133,6 @@ define([
         _currentEntityId: null,
 
         /** @type {number|null} */
-        _workingDraftEntityId: null,
-
-        /** @type {number|null} */
         _currentOverrideStoreId: null,
 
         /** @type {string|null} */
@@ -136,11 +144,14 @@ define([
         /** @type {boolean} True while a draft-save request is on its way to the server */
         _saveDraftInFlight: false,
 
+        /** @type {boolean} Whether the current selection's template buffers have arrived. */
+        _hasLoadedBuffers: true,
+
         /** @type {Array<jQuery.jqXHR>} */
         _pendingRequests: [],
 
-        /** @type {number} Monotonic generation guarding preview rendering against stale responses */
-        _previewToken: 0,
+        /** @type {number} Deadline for editor panel requests in milliseconds. */
+        _operationRequestTimeout: 30000,
 
         /** @type {number} Monotonic generation guarding entity search results against stale responses */
         _entitySearchToken: 0,
@@ -156,6 +167,8 @@ define([
          */
         initialize: function () {
             this._super();
+            this._pendingRequests = [];
+            this._confirmedRequests = new Set();
 
             this.observe([
                 'isInitialLoading',
@@ -171,8 +184,11 @@ define([
                 'statusCssClass',
                 'statusBarText',
                 'showDraftBadge',
+                'showDraftActions',
                 'showScheduleBadge',
                 'showExpiredBadge',
+                'publicationWindow',
+                'publicationActiveTo',
                 'tailwindCssOutput',
                 'showCustomData',
                 'selectedProvider',
@@ -212,8 +228,11 @@ define([
             this.statusCssClass('ete-status ete-status-ready');
             this.statusBarText('Editor initialized');
             this.showDraftBadge(false);
+            this.showDraftActions(false);
             this.showScheduleBadge(false);
             this.showExpiredBadge(false);
+            this.publicationWindow(null);
+            this.publicationActiveTo('');
             this.tailwindCssOutput('No Tailwind CSS generated yet.');
             this.showCustomData(false);
             this.selectedProvider('mock');
@@ -238,15 +257,13 @@ define([
             this.isLegacySeed(false);
             this.legacyLabel('');
 
-            // Editing is locked while the published (live) version is shown alongside an
+            // Editing is locked while the published version is shown alongside an
             // existing working draft: edits here would otherwise fork into and overwrite
             // that draft, so the editor is switched to read-only until the user returns
             // to the draft via "Back to draft".
             var self = this;
 
-            this.isReadOnly = ko.computed(function () {
-                return self.currentTemplateStatus() === 'published' && self.hasDraft();
-            });
+            this.isReadOnly = ko.computed(this._isReadOnlyVersion, this);
 
             this.isReadOnly.subscribe(function () {
                 self.applyReadOnlyState();
@@ -278,6 +295,7 @@ define([
                 'confirmModalDetail',
                 'confirmModalAction',
                 'confirmModalType',
+                'confirmModalNotice',
                 'sendTestEmailVisible',
                 'sendTestEmailAddress',
                 'sendTestEmailFeedback',
@@ -297,6 +315,7 @@ define([
             this.confirmModalDetail('');
             this.confirmModalAction('');
             this.confirmModalType('danger');
+            this.confirmModalNotice('');
             this._confirmCallback = null;
 
             this._restoreStoreId();
@@ -315,33 +334,29 @@ define([
             var self = this;
 
             registry.get(this.name + '.templateSidebar', function (sidebar) {
-                var debouncedLoadTemplate = _.debounce(function (identifier, entityId, legacyId) {
-                    self.loadTemplate(identifier, entityId, legacyId);
-                }, 300);
-
                 self.templateSidebar = sidebar;
 
                 sidebar.on('templateSelect', function (identifier) {
-                    self.viewingDefault(true);
-                    debouncedLoadTemplate(identifier);
+                    self._queueSidebarSelection(identifier, null, null, true);
                 });
 
                 sidebar.on('overrideSelect', function (data) {
-                    self.viewingDefault(false);
-
                     if (data.override.source === 'legacy') {
-                        debouncedLoadTemplate(
+                        self._queueSidebarSelection(
                             data.template.id,
                             null,
-                            parseInt(data.override.legacy_id, 10)
+                            parseInt(data.override.legacy_id, 10),
+                            false
                         );
 
                         return;
                     }
 
-                    debouncedLoadTemplate(
+                    self._queueSidebarSelection(
                         data.template.id,
-                        data.override.entity_id
+                        data.override.entity_id,
+                        null,
+                        false
                     );
                 });
 
@@ -422,6 +437,7 @@ define([
                 // body outlives the component, and a second editor instance would then
                 // render one preview per teardown that ever happened.
                 $('body').on('themeChange.eteEditor', function () {
+                    self._touchPanelRevision();
                     self.schedulePreview();
                 });
             });
@@ -479,6 +495,7 @@ define([
                         self._currentEntityId = res.entity_id || self._currentEntityId;
                         self.updateBadges();
                         self.setStatus('modified', 'REVERTED');
+                        self._touchPanelRevision();
 
                         if (self.templateSidebar) {
                             self.templateSidebar.refresh();
@@ -541,19 +558,10 @@ define([
                 self.moreMenu = menu;
 
                 menu.on('menuAction', function (action) {
-                    switch (action) {
-                        case 'previewInNewTab':
-                            self.previewInNewTab();
-                            break;
-                        case 'openVersionHistory':
-                            self.openVersionHistory();
-                            break;
-                        case 'deleteDraft':
-                            self.discardDraft();
-                            break;
-                        case 'resetTemplate':
-                            self.resetTemplate();
-                            break;
+                    var method = menuActions.get(action);
+
+                    if (method) {
+                        self[method]();
                     }
                 });
             });
@@ -568,6 +576,7 @@ define([
                 self._updateProviderUI();
 
                 if (!self._suppressChangeEvents) {
+                    self._touchPanelRevision();
                     self.schedulePreview();
                 }
             });
@@ -602,13 +611,38 @@ define([
                     }
                     self.reloadTemplate();
                 } else {
-                    self.renderPreview();
+                    self._touchPanelRevision();
                 }
 
                 if (self.templateSidebar) {
                     self.templateSidebar.load(self.getEffectiveStoreId());
                 }
             });
+        },
+
+        /**
+         * Retire the outgoing panel revision as soon as the sidebar requests a selection.
+         */
+        _queueSidebarSelection: function (identifier, entityId, legacyId, viewingDefault) {
+            var self = this;
+
+            clearTimeout(this._sidebarLoadTimer);
+            this._sidebarLoadTimer = setTimeout(function () {
+                self.loadTemplate(identifier, entityId, legacyId, viewingDefault);
+            }, 300);
+            this._getPanelState().queueLoad();
+            this._retirePanelOperations('superseded');
+        },
+
+        _isCurrentSelection: function (generation, storeId) {
+            return !this._sidebarLoadTimer && this._getPanelState().generation() === generation
+                && this.getEffectiveStoreId() === storeId;
+        },
+
+        _isReadOnlyVersion: function () {
+            var status = this.currentTemplateStatus();
+
+            return this.viewingDefault() || status === 'scheduled' || (status === 'published' && this.hasDraft());
         },
 
         /**
@@ -724,6 +758,7 @@ define([
 
                     return;
                 }
+
             };
 
             $(document).on('keydown.eteShortcuts', this._keyboardHandler);
@@ -769,16 +804,20 @@ define([
         },
 
         /**
-         * Set schedule dates, resolving the panel via registry if needed.
+         * Set stored schedule dates and the server's verdict for them, resolving the panel via
+         * registry if needed.
          *
          * @param {string} from
          * @param {string} to
+         * @param {string|null} verdict 'open', 'starts_later', 'ended', or null for no dates
+         * @param {string|null} judgedAt Y-m-d H:i:s on the store view's clock the verdict was judged at
          */
-        _setScheduleDates: function (from, to) {
+        _setScheduleDates: function (from, to, verdict, judgedAt) {
             var self = this;
 
             if (this.schedulePanel) {
                 this.schedulePanel.setDates(from, to);
+                this.schedulePanel.setWindow(verdict, judgedAt);
 
                 return;
             }
@@ -786,6 +825,7 @@ define([
             registry.get(this.name + '.schedulePanel', function (panel) {
                 self.schedulePanel = panel;
                 panel.setDates(from, to);
+                panel.setWindow(verdict, judgedAt);
             });
         },
 
@@ -802,17 +842,23 @@ define([
 
         /**
          * Update the draft, schedule, and expired badges based on current state.
+         *
+         * Close draft and Discard act on the row on screen, so they are offered whenever that row
+         * is a stored draft — also one opened by its id that is not the working draft, about which
+         * hasDraft() says nothing.
+         *
+         * SCHEDULED and EXPIRED show the server's verdict for the stored dates, judged on the store
+         * view's clock that its emails are sent on, never the browser's.
          */
         updateBadges: function () {
-            var scheduleStatus = this.schedulePanel
-                ? this.schedulePanel.getStatus()
-                : 'none';
+            var verdict = this.publicationWindow();
 
             this.showDraftBadge(
                 this.currentTemplateStatus() === 'draft' || this.hasDraft()
             );
-            this.showScheduleBadge(scheduleStatus === 'scheduled');
-            this.showExpiredBadge(scheduleStatus === 'expired');
+            this.showDraftActions(this.currentTemplateStatus() === 'draft' && Number(this._currentEntityId) > 0);
+            this.showScheduleBadge(verdict === 'starts_later');
+            this.showExpiredBadge(verdict === 'ended');
         },
 
         /**
@@ -921,7 +967,7 @@ define([
          * @param {string} [method]
          * @return {jQuery.Deferred}
          */
-        _ajax: function (url, data, method) {
+        _ajax: function (url, data, method, timeout) {
             data = data || {};
             data.form_key = this.formKey;
             data.store_id = this.getEffectiveStoreId();
@@ -931,7 +977,8 @@ define([
                 type: method || 'GET',
                 data: data,
                 dataType: 'json',
-                cache: false
+                cache: false,
+                timeout: timeout
             }));
         },
 
@@ -964,6 +1011,12 @@ define([
 
             this._pendingRequests.push(xhr);
             this.busyCount(this.busyCount() + 1);
+            if (this._confirming) {
+                this._confirmedRequests.add(xhr);
+                xhr.always(function () {
+                    self._confirmedRequests.delete(xhr);
+                });
+            }
 
             xhr.always(function () {
                 var idx = self._pendingRequests.indexOf(xhr);
@@ -979,15 +1032,26 @@ define([
         },
 
         /**
-         * Abort all in-flight AJAX requests.
+         * Abort the in-flight requests that only served the template being left.
+         *
+         * A draft save, a publication and a request the administrator confirmed (a discard, a
+         * reset) change what is stored, so they are left to finish: their answers still refresh
+         * the sidebar, and only touch the editor when it shows the same template.
          */
         _abortPendingRequests: function () {
-            var pending = this._pendingRequests.slice();
+            var save = this._draftSaveRequest,
+                publication = this._publicationRequest,
+                confirmed = this._confirmedRequests,
+                pending = this._pendingRequests;
 
-            this._pendingRequests = [];
+            function keeps(xhr) {
+                return xhr === save || xhr === publication || confirmed.has(xhr);
+            }
+
+            this._pendingRequests = pending.filter(keeps);
 
             pending.forEach(function (xhr) {
-                if (xhr && xhr.readyState !== 4) {
+                if (xhr && !keeps(xhr) && xhr.readyState !== 4) {
                     xhr.abort();
                 }
             });
@@ -1043,27 +1107,40 @@ define([
          *        provider); falls back to the primary provider when absent or unavailable.
          * @return {jQuery.Deferred}
          */
-        loadSampleDataProviders: function (templateIdentifier, preferredProvider) {
+        loadSampleDataProviders: function (templateIdentifier, preferredProvider, loadGeneration) {
             var self = this,
+                state = this._getPanelState(),
+                generation = loadGeneration === undefined ? state.generation() : loadGeneration,
+                outcome = $.Deferred(),
                 data = {};
 
             if (templateIdentifier) {
                 data.template_identifier = templateIdentifier;
             }
 
-            return this._ajax(this.urls.sampleDataLoadList, data).done(function (res) {
+            this._ajax(this.urls.sampleDataLoadList, data, 'GET', this._operationRequestTimeout).done(function (res) {
                 var items = [];
 
-                if (res.success && res.providers) {
-                    $.each(res.providers, function (i, p) {
-                        items.push({
-                            code: p.code,
-                            label: p.label
-                        });
-                        self._providerEntitySelectionMap[p.code] =
-                            p.supports_entity_search || false;
-                    });
+                if (state.generation() !== generation) {
+                    outcome.reject(null, 'abort');
+
+                    return;
                 }
+
+                if (!res || res.success !== true || !Array.isArray(res.providers)) {
+                    outcome.reject(null, 'error');
+
+                    return;
+                }
+
+                self._providerEntitySelectionMap = {};
+                res.providers.forEach(function (provider) {
+                    items.push({
+                        code: provider.code,
+                        label: provider.label
+                    });
+                    self._providerEntitySelectionMap[provider.code] = provider.supports_entity_search || false;
+                });
 
                 if (res.data_source_label) {
                     self.dataSourceLabel(res.data_source_label);
@@ -1074,7 +1151,12 @@ define([
 
                 self.providers(items);
                 self._applyProviderSelection(items, preferredProvider);
+                outcome.resolve();
+            }).fail(function (xhr, status) {
+                outcome.reject(xhr, status);
             });
+
+            return outcome.promise();
         },
 
         /**
@@ -1220,16 +1302,24 @@ define([
          * @param {string} identifier
          * @param {string|number} [entityId]
          * @param {string|number} [legacyId]
+         * @param {boolean} [defaultView]
          */
-        loadTemplate: function (identifier, entityId, legacyId) {
+        loadTemplate: function (identifier, entityId, legacyId, defaultView) {
             var self = this,
-                requestData;
+                state = this._getPanelState(),
+                isDefault = defaultView === undefined ? this.viewingDefault() : defaultView,
+                storeId = this.getEffectiveStoreId(),
+                outcome = $.Deferred(),
+                requestData,
+                generation;
 
             if (!identifier) {
                 return $.Deferred().reject();
             }
 
-            this._abortPendingRequests();
+            clearTimeout(this._sidebarLoadTimer);
+            this._sidebarLoadTimer = null;
+            this._hasLoadedBuffers = false;
 
             // Disarm the auto-save before anything identifies the editor with the
             // incoming template. The identifier and entity id change on the next lines
@@ -1243,8 +1333,15 @@ define([
             this.setStatus('saving', 'LOADING');
             this.currentTemplateId(identifier);
             this._currentEntityId = entityId || null;
+            this._legacyId = legacyId || null;
+            this.viewingDefault(isDefault);
+            generation = state.beginLoad();
+            this._retirePanelOperations('superseded');
+            this._abortPendingRequests();
 
-            this._setScheduleDates('', '');
+            this.publicationWindow(null);
+            this.publicationActiveTo('');
+            this._setScheduleDates('', '', null, null);
 
             requestData = {
                 template_identifier: identifier
@@ -1258,19 +1355,22 @@ define([
                 requestData.legacy_id = legacyId;
             }
 
-            if (this.viewingDefault()) {
+            if (isDefault) {
                 requestData.default_only = 1;
             }
 
-            this._loadRequestId = identifier + ':' + (entityId || '') + ':' + (legacyId || '');
+            function isCurrentLoad() {
+                return self._isCurrentSelection(generation, storeId);
+            }
 
-            return this._ajax(this.urls.load, requestData).done(function (res) {
-                if (self._loadRequestId !== identifier + ':' + (entityId || '') + ':' + (legacyId || '')) {
+            this._ajax(this.urls.load, requestData, 'GET', this._operationRequestTimeout).done(function (res) {
+                if (!isCurrentLoad()) {
+                    outcome.reject(null, 'abort');
+
                     return;
                 }
 
-                if (res.success && res.template) {
-                    var isDefault = self.viewingDefault();
+                if (res && res.success && res.template) {
                     // Restore the data source this override was saved with (empty in the
                     // read-only default view, where the primary provider always applies).
                     var savedProvider = isDefault ? '' : (res.template.sample_provider_code || '');
@@ -1325,9 +1425,6 @@ define([
                     // first Save Draft / Publish; until then the seed banner is shown.
                     self.isLegacySeed(!isDefault && !!res.template.is_legacy_seed);
                     self.legacyLabel(isDefault ? '' : (res.template.legacy_label || ''));
-                    // Remember the working draft so "Back to draft" can return to it even
-                    // while the published (live) version is being viewed.
-                    self._workingDraftEntityId = self._pickWorkingDraftId(res.template.drafts);
                     self._publishedEntityId = res.template.published
                         ? res.template.published.entity_id
                         : null;
@@ -1337,6 +1434,10 @@ define([
                             : true
                     );
                     self._currentEntityId = isDefault ? null : (res.template.entity_id || null);
+                    self._defaultSource = {
+                        content: res.template.default_content || '',
+                        subject: res.template.default_subject || ''
+                    };
                     // Store of the override actually shown (may be 0/default via fallback);
                     // version history is scoped to this, not the selected store view.
                     self._currentOverrideStoreId = res.template.store_id !== undefined
@@ -1347,9 +1448,13 @@ define([
 
                     self._suppressChangeEvents = false;
 
+                    self.publicationWindow(isDefault ? null : (res.template.window || null));
+                    self.publicationActiveTo(isDefault ? '' : (res.template.active_to || ''));
                     self._setScheduleDates(
                         isDefault ? '' : (res.template.active_from || ''),
-                        isDefault ? '' : (res.template.active_to || '')
+                        isDefault ? '' : (res.template.active_to || ''),
+                        self.publicationWindow(),
+                        isDefault ? null : (res.template.window_now || null)
                     );
 
                     if (self.draftListPanel && res.template.drafts) {
@@ -1366,27 +1471,55 @@ define([
                     if (self.draftManager) {
                         self.draftManager.markClean();
                     }
+                    self._hasLoadedBuffers = true;
 
                     self.statusBarText(
                         isDefault
                             ? 'Default template: ' + identifier
                             : 'Template loaded: ' + identifier
                     );
-
                     // Resolve this template/override's provider (saved or primary) before
                     // rendering, so the preview is produced once with the correct data
                     // source instead of briefly showing the previously selected one.
-                    self.loadSampleDataProviders(identifier, savedProvider).always(function () {
-                        self.renderPreview();
+                    self.loadSampleDataProviders(identifier, savedProvider, generation).done(function () {
+                        if (!isCurrentLoad()) {
+                            outcome.reject(null, 'abort');
+
+                            return;
+                        }
+
+                        state.finishLoad(true);
+                        if (self.draftManager && self.draftManager.isDirty()) {
+                            self.draftManager.reschedule();
+                        }
+                        if (!self._previewOperation) {
+                            self.renderPreview();
+                        }
+                        outcome.resolve(res);
+                    }).fail(function (xhr, status) {
+                        if (isCurrentLoad()) {
+                            state.finishLoad(false);
+                            self.setStatus('error', 'ERROR');
+                            self.statusBarText($t('Failed to load sample data providers. Reload the template before saving.'));
+                        }
+                        outcome.reject(xhr, status);
                     });
                 } else {
+                    state.finishLoad(false);
+                    self.setStatus('error', 'ERROR');
+                    self.statusBarText('Failed to load template');
+                    outcome.resolve(res);
+                }
+            }).fail(function (xhr, status) {
+                if (isCurrentLoad()) {
+                    state.finishLoad(false);
                     self.setStatus('error', 'ERROR');
                     self.statusBarText('Failed to load template');
                 }
-            }).fail(function () {
-                self.setStatus('error', 'ERROR');
-                self.statusBarText('Failed to load template');
+                outcome.reject(xhr, status);
             });
+
+            return outcome.promise();
         },
 
         /**
@@ -1459,12 +1592,6 @@ define([
                 return this._compilePromise;
             }
 
-            // Starting a compile for different content destroys the iframe that any older
-            // compile is still polling, and that older compile then resolves empty. Retiring
-            // the render token here makes the older render return early rather than blank the
-            // preview on its way out. Safe to do: a different key means the user typed within
-            // the debounce window, so a render of the new revision is already armed.
-            this._previewToken++;
             this._compileKey = key;
 
             promise = tailwindCompiler.compile(html);
@@ -1476,7 +1603,7 @@ define([
                 // stylesheet and, from there, a delivered email.
                 var twString = typeof css === 'string' ? css : '';
 
-                if (self._compileKey !== key) {
+                if (self._compilePromise !== promise) {
                     return;
                 }
 
@@ -1486,6 +1613,8 @@ define([
                 // value is kept instead and the next successful compile replaces it.
                 if (typeof tailwindCompiler.hasCompileFailed === 'function'
                     && tailwindCompiler.hasCompileFailed()) {
+                    self._compilePromise = null;
+
                     return;
                 }
 
@@ -1512,15 +1641,16 @@ define([
          * stylesheet of an earlier revision as though it belonged to this one.
          *
          * @param {string} content - Template HTML the caller is about to persist or send.
-         * @param {Function} callback - Invoked with no arguments once the compile has answered.
+         * @param {Function} callback - Invoked with whether the compiler produced usable output.
          * @param {Function} [onGiveUp] - Invoked instead when the compile never answers.
-         * @return {void}
+         * @param {Function} [isCurrent] - Whether this operation still owns the status bar.
+         * @return {Function} Cancels the wait.
          */
-        _withCompiledCss: function (content, callback, onGiveUp) {
+        _withCompiledCss: function (content, callback, onGiveUp, isCurrent) {
             var self = this,
                 promise = this._compileTailwind(content);
 
-            compileWait.wait(
+            return compileWait.wait(
                 function (answered) {
                     if (promise && typeof promise.always === 'function') {
                         promise.always(answered);
@@ -1539,11 +1669,15 @@ define([
                 },
                 {
                     slow: function () {
-                        self.statusBarText($t('Waiting for the Tailwind styles to finish compiling...'));
+                        if (!isCurrent || isCurrent()) {
+                            self.statusBarText($t('Waiting for the Tailwind styles to finish compiling...'));
+                        }
                     },
-                    answered: callback,
+                    answered: function () {
+                        callback(!tailwindCompiler.hasCompileFailed());
+                    },
                     gaveUp: function () {
-                        if (window.console && typeof window.console.warn === 'function') {
+                        if ((!isCurrent || isCurrent()) && window.console && typeof window.console.warn === 'function') {
                             window.console.warn(
                                 '[EmailTemplateEditor] Tailwind compile did not finish within ' +
                                 self._compileGiveUpTimeout + 'ms; nothing was saved or sent.'
@@ -1559,115 +1693,143 @@ define([
         },
 
         /**
-         * Render the preview once the Tailwind CSS for the current content is available.
+         * Render the current editor buffers through the shared compiler and preview endpoint.
+         *
+         * @param {number} [expectedRevision]
+         * @return {jQuery.Promise}
          */
-        renderPreview: function () {
+        renderPreview: function (expectedRevision) {
             var self = this,
+                state = this._getPanelState(),
+                context = state.snapshot(),
+                revision = expectedRevision === undefined ? context.revision : expectedRevision,
+                previewRevision = state.previewRevision(),
+                refusal = panelOperation.guard(context, revision, false),
                 content = this.templateEditor ? this.templateEditor.getValue() : '',
-                promise,
-                token;
+                cancelCompile,
+                xhr,
+                reply;
 
-            if (!content) {
-                return;
+            if (refusal || !content) {
+                reply = panelOperation.create($.Deferred(), state.snapshot);
+                reply.finish(refusal || 'empty');
+
+                return reply.promise;
             }
+
+            clearTimeout(this._previewDebounceTimer);
+            this._previewDebounceTimer = null;
+            this._cancelPreview('superseded');
+            reply = panelOperation.create($.Deferred(), state.snapshot, function () {
+                self._previewOperation = null;
+                if (cancelCompile) {
+                    cancelCompile();
+                }
+                if (xhr && xhr.readyState !== 4) {
+                    xhr.abort();
+                }
+                if (self.previewPanel) {
+                    self.previewPanel.hideLoading();
+                }
+            });
+            this._previewOperation = reply;
 
             if (this.previewPanel) {
                 this.previewPanel.showLoading();
             }
 
-            // Single-fire: wait for the Tailwind compile before sending the preview AJAX.
-            // The old "render twice" path - immediate render with stale `_lastTailwindCss`
-            // followed by a second render once the fresh CSS arrived - flickered the
-            // preview iframe through an unstyled intermediate state whenever the user
-            // typed a class the previous compile didn't know about (e.g. swapping
-            // `bg-white` for `bg-black`). Waiting for the compiler removes that flicker;
-            // the compile fast-paths when neither content nor theme changed, so the
-            // common "edit text, classes unchanged" case still feels instant.
-            //
-            // The render is tagged after the compile is requested, never before: requesting
-            // a compile for new content retires the token of any render still waiting on the
-            // old one, and the newest render has to end up owning the newest token.
-            promise = this._compileTailwind(content);
-            token = ++this._previewToken;
+            function isCurrent() {
+                return reply.pending() && state.previewRevision() === previewRevision && state.snapshot().ready;
+            }
 
-            promise.done(function () {
-                if (token !== self._previewToken) {
+            cancelCompile = this._withCompiledCss(content, function (compiled) {
+                if (!isCurrent()) {
+                    reply.finish('superseded');
+
                     return;
                 }
 
-                self._sendPreviewRequest(content, token);
-            });
+                if (!compiled) {
+                    reply.finish('failure');
+
+                    return;
+                }
+
+                xhr = self._sendPreviewRequest(content, isCurrent);
+                xhr.done(function (response) {
+                    if (!isCurrent()) {
+                        reply.finish('superseded');
+
+                        return;
+                    }
+
+                    if (response && response.success === true && typeof response.html === 'string') {
+                        reply.finish('success', {html: response.html});
+                    } else {
+                        reply.finish('failure');
+                    }
+                }).fail(function (xhr, status) {
+                    reply.finish(isCurrent() ? panelOperation.transportStatus(status) : 'superseded');
+                });
+            }, function () {
+                reply.finish(isCurrent() ? 'timeout' : 'superseded');
+            }, isCurrent);
+
+            return reply.promise;
         },
 
         /**
-         * Send the preview AJAX request to the server.
+         * Send one preview request and update the pane only while its buffers are current.
          *
          * @param {string} content
-         * @param {number} [token] - The renderPreview generation that issued this request;
-         *                           responses from a superseded generation are discarded.
-         * @private
+         * @param {Function} [isCurrent]
+         * @return {jQuery.jqXHR}
          */
-        _sendPreviewRequest: function (content, token) {
+        _sendPreviewRequest: function (content, isCurrent) {
             var self = this,
+                canRender = isCurrent || function () { return true; },
                 providerCode = this.selectedProvider() || 'mock',
-                data;
-
-            data = {
-                template_content: content,
-                theme_css: this.themeEditor ? this.themeEditor.getThemeCss() : '',
-                custom_css: this.customCssEditor ? this.customCssEditor.getValue() : '',
-                tailwind_css: this._lastTailwindCss || '',
-                provider_code: providerCode,
-                template_identifier: this.currentTemplateId(),
-                entity_id: this.selectedEntityId()
-            };
+                data = {
+                    template_content: content,
+                    theme_css: this.themeEditor ? this.themeEditor.getThemeCss() : '',
+                    custom_css: this.customCssEditor ? this.customCssEditor.getValue() : '',
+                    tailwind_css: this._lastTailwindCss || '',
+                    provider_code: providerCode,
+                    template_identifier: this.currentTemplateId(),
+                    entity_id: this.selectedEntityId()
+                };
 
             if (providerCode === 'custom') {
                 data.custom_variables = this.customDataEditor ? this.customDataEditor.getValue() : '';
             }
 
-            this._ajax(this.urls.preview, data, 'POST').done(function (res) {
-                // Drop a response the user has already moved past: a slower or
-                // out-of-order preview must not replace the current selection's
-                // preview (also silences the abort-triggered fail handler below).
-                if (token !== undefined && token !== self._previewToken) {
+            return this._ajax(this.urls.preview, data, 'POST', this._operationRequestTimeout).done(function (res) {
+                if (!canRender() || !self.previewPanel) {
                     return;
                 }
 
-                if (!self.previewPanel) {
-                    return;
-                }
-
-                self.previewPanel.hideLoading();
-
-                if (res.success) {
+                if (res && res.success === true && typeof res.html === 'string') {
                     self.previewPanel.setContent(res.html);
                 } else {
                     self.previewPanel.setContent(
-                        '<div style="color:#eb5202;padding:20px;">Error: ' +
-                        htmlText.escape(res.message || 'Unknown error') + '</div>'
+                        '<div style="color:#eb5202;padding:20px;">' + htmlText.escape($t('Error:')) + ' ' +
+                        htmlText.escape(res && res.message || $t('Unknown error')) + '</div>'
                     );
                 }
             }).fail(function (xhr, textStatus) {
-                // A request we aborted ourselves (switching template fires
-                // _abortPendingRequests) is not a real failure — leave the loading
-                // overlay up for the render that replaces it instead of flashing an
-                // error. Also drop responses already superseded by a newer render.
-                if (textStatus === 'abort') {
-                    return;
-                }
-
-                if (token !== undefined && token !== self._previewToken) {
-                    return;
-                }
-
-                if (self.previewPanel) {
-                    self.previewPanel.hideLoading();
+                if (textStatus !== 'abort' && canRender() && self.previewPanel) {
                     self.previewPanel.setContent(
-                        '<div style="color:#eb5202;padding:20px;">Failed to render preview.</div>'
+                        '<div style="color:#eb5202;padding:20px;">' +
+                        htmlText.escape($t('Failed to render preview.')) + '</div>'
                     );
                 }
             });
+        },
+
+        _cancelPreview: function (status) {
+            if (this._previewOperation) {
+                this._previewOperation.finish(status);
+            }
         },
 
         /**
@@ -1689,10 +1851,8 @@ define([
          * Handle content changes from template editor, CSS editor, or subject field.
          */
         onContentChange: function () {
-            // Ignore changes while loading content or while a read-only version
-            // (e.g. the published view) is shown — nothing here may mark the draft
-            // dirty or schedule an autosave that would overwrite it.
-            if (this._suppressChangeEvents || this.isReadOnly()) {
+            // Once the buffers arrive, record edits even while their sample data is loading.
+            if (this._suppressChangeEvents || this.isReadOnly() || !this._hasLoadedBuffers || !this.currentTemplateId()) {
                 return;
             }
 
@@ -1702,6 +1862,7 @@ define([
                 this.draftManager.markDirty();
             }
 
+            this._touchPanelRevision();
             this.schedulePreview();
         },
 
@@ -1732,6 +1893,7 @@ define([
                 return;
             }
 
+            this._touchPanelRevision();
             this.schedulePreview();
         },
 
@@ -1826,180 +1988,254 @@ define([
             return data;
         },
 
+        autoSaveDraft: function () {
+            if (!this.draftManager.isDirty() || this._postedDraftGeneration === this._captureDirtyGeneration()) {
+                return;
+            }
+
+            if (this._saveDraftInFlight || this._isDestructiveBusy() || this._isConfirmationOpen()) {
+                this.draftManager.reschedule();
+
+                return;
+            }
+
+            this.saveDraft();
+        },
+
         /**
-         * Save the current editor state as a draft.
+         * Store an editor revision as a draft. The same operation serves the toolbar, autosave
+         * and editor panels.
          *
-         * Edits are always written to a draft, never to the live published override.
-         * When a published template is being edited, the save forks the changes into a
-         * working draft and leaves the published version untouched, so nothing reaches
-         * customers until an explicit publish. The editor then switches to that draft.
-         *
-         * @param {boolean} [asNew] - When true, save as a new draft instead of updating the current one.
+         * @param {boolean} [asNew]
+         * @param {number} [expectedRevision]
+         * @param {AbortSignal} [signal]
+         * @return {jQuery.Promise}
          */
-        saveDraft: function (asNew) {
+        saveDraft: function (asNew, expectedRevision, signal) {
             var self = this,
-                content = this.templateEditor ? this.templateEditor.getValue() : '',
-                templateId;
+                state = this._getPanelState(),
+                context = state.snapshot(),
+                revision = expectedRevision === undefined ? context.revision : expectedRevision,
+                refusal = panelOperation.guard(context, revision, true),
+                load = state.generation(),
+                content,
+                cancelCompile,
+                reply;
 
-            // Read-only means the published (live) version is being viewed while a
-            // separate working draft exists. Saving here must not touch that draft, so
-            // skip entirely — the user returns to the draft to make changes.
-            if (!this.currentTemplateId() || this.viewingDefault() || this.isReadOnly()) {
-                return;
+            refusal = refusal || (signal && signal.aborted ? 'cancelled' : null);
+            if (refusal || this._saveDraftInFlight || this._isDestructiveBusy() || this._isConfirmationOpen()) {
+                reply = panelOperation.create($.Deferred(), state.snapshot);
+                reply.finish(refusal || 'busy');
+
+                return reply.promise;
             }
 
-            // One save at a time. A second request sent while the first is still in
-            // flight would carry the entity id the first one has not returned yet, and
-            // the server would answer by creating a second draft row for a single edit.
-            // Re-arming the auto-save retries once the outstanding answer is in; the
-            // state waiting to be saved is not lost, only deferred.
-            if (this._saveDraftInFlight) {
-                if (this.draftManager) {
-                    this.draftManager.reschedule();
+            content = this.templateEditor ? this.templateEditor.getValue() : '';
+            this._saveDraftInFlight = true;
+            reply = panelOperation.create($.Deferred(), state.snapshot, function () {
+                self._saveOperation = null;
+                stopListening();
+                if (cancelCompile) {
+                    cancelCompile();
                 }
-
-                return;
+                if (!self._draftSaveRequest) {
+                    self._saveDraftInFlight = false;
+                }
+            });
+            this._saveOperation = reply;
+            if (signal) {
+                signal.addEventListener('abort', onAbort, {once: true});
             }
-
-            templateId = this.currentTemplateId();
-
             this.setStatus('saving', 'SAVING DRAFT');
 
-            // Claimed before the wait for the compile, not after it: the wait is time in
-            // which a second save can be entered, and a save that slipped past this flag
-            // while the first one was still waiting would reach the server with the same
-            // not-yet-assigned entity id and be answered with a second draft row.
-            this._saveDraftInFlight = true;
+            function onAbort() {
+                self.setStatus(self.draftManager && self.draftManager.isDirty() ? 'modified' : 'ready');
+                reply.finish('cancelled');
+            }
 
-            this._withCompiledCss(content, function () {
-                var data,
-                    generation,
-                    forkFromPublished;
+            function stopListening() {
+                if (signal) {
+                    signal.removeEventListener('abort', onAbort);
+                }
+            }
 
-                // The editor identifies itself with a new template the moment one is
-                // selected, but only shows that template's body once the load answers.
-                // A save that resumed after such a switch would post the body it was
-                // started for under the name of the template that replaced it, so it
-                // gives up instead — and says nothing about being clean, because the
-                // state it was carrying was never stored anywhere.
-                if (self.currentTemplateId() !== templateId) {
-                    self._saveDraftInFlight = false;
+            function sameLoad() {
+                var selection = state.snapshot();
+
+                return !self._sidebarLoadTimer && state.generation() === load && selection.storeId === context.storeId
+                    && selection.templateIdentifier === context.templateIdentifier
+                    && selection.overrideId === context.overrideId && selection.legacyId === context.legacyId
+                    && selection.viewingDefault === context.viewingDefault;
+            }
+
+            function isCurrent() {
+                return sameLoad() && reply.pending() && !panelOperation.guard(state.snapshot(), revision, true);
+            }
+
+            cancelCompile = this._withCompiledCss(content, function (compiled) {
+                var generation,
+                    data,
+                    localDraft,
+                    xhr;
+
+                if (!isCurrent()) {
+                    reply.finish('superseded');
 
                     return;
                 }
 
-                // A "published" status means the loaded override is the live one. Saving
-                // must not overwrite it in place, so fork the edits into a separate draft.
-                forkFromPublished = self.currentTemplateStatus() === 'published';
+                if (!compiled) {
+                    self._showDraftSaveError($t('The Tailwind styles could not be compiled.'));
+                    reply.finish('failure');
 
-                // Revision and payload are read together, on adjacent lines, and nothing may
-                // be placed between them — see _captureDirtyGeneration for what each of the
-                // two possible orderings breaks.
+                    return;
+                }
+
                 generation = self._generationForCompiledContent(content);
                 data = self.getSaveData();
                 data.status = 'draft';
+                localDraft = asNew || self.currentTemplateStatus() === 'published' || self._isInheritedOverride();
 
-                // Drop the published override id (or force a brand-new draft) so the server
-                // writes to the working draft rather than the live published row.
-                if (asNew || forkFromPublished) {
+                if (localDraft) {
                     delete data.entity_id;
                 }
 
-                self._sendDraftSave(data, generation, forkFromPublished);
+                if (!isCurrent()) {
+                    reply.finish('superseded');
+
+                    return;
+                }
+
+                stopListening();
+                self._postedDraftGeneration = generation;
+                xhr = self._ajax(self.urls.saveDraft, data, 'POST', self._operationRequestTimeout);
+                self._draftSaveRequest = xhr;
+
+                function release() {
+                    if (self._draftSaveRequest === xhr) {
+                        self._draftSaveRequest = null;
+                        self._saveDraftInFlight = false;
+                    }
+                }
+
+                xhr.done(function (response) {
+                    var current = isCurrent();
+
+                    release();
+                    if (!sameLoad()) {
+                        // The sidebar lists every template, so it shows the saved draft even
+                        // when the editor has moved on to another one.
+                        if (response && response.success === true) {
+                            self._refreshSidebar();
+                        }
+
+                        reply.finish('superseded');
+
+                        return;
+                    }
+
+                    if (response && response.success === true) {
+                        self._applyDraftSave(response, generation, localDraft, current);
+                        reply.finish(current ? 'success' : 'superseded');
+                    } else {
+                        if (current) {
+                            self._showDraftSaveError(response && response.message);
+                        }
+                        reply.finish(current ? 'failure' : 'superseded');
+                    }
+                }).fail(function (request, status) {
+                    var current = isCurrent();
+
+                    release();
+                    if (current && status !== 'abort') {
+                        self._showDraftSaveError($t('A network error occurred while saving the draft. Please try again.'));
+                    }
+                    reply.finish(current ? panelOperation.transportStatus(status) : 'superseded');
+                });
             }, function () {
-                // Nothing was sent, so the draft is still dirty and its auto-save is armed
-                // again; the next attempt waits for the compile afresh.
-                self._saveDraftInFlight = false;
+                if (!isCurrent()) {
+                    reply.finish('superseded');
+
+                    return;
+                }
+
                 self.setStatus('modified');
                 self.statusBarText(
                     $t('The draft was not saved because the Tailwind styles did not finish compiling. It will be saved again shortly.')
                 );
-
                 if (self.draftManager) {
                     self.draftManager.reschedule();
                 }
-            });
+                reply.finish('timeout');
+            }, isCurrent);
+
+            return reply.promise;
         },
 
-        /**
-         * Send a draft-save request and apply its outcome to the editor.
-         *
-         * Split out of {@link saveDraft} so the save's own bookkeeping - the in-flight
-         * claim, the revision, the fork decision - is all made in one synchronous step
-         * before this is called, and nothing here has to re-read editor state that may
-         * have moved on in the meantime.
-         *
-         * @param {Object} data - Payload already built by getSaveData().
-         * @param {number|undefined} generation - Revision the payload was read at.
-         * @param {boolean} forkFromPublished - Whether the save forks the live override into a draft.
-         * @return {void}
-         * @private
-         */
-        _sendDraftSave: function (data, generation, forkFromPublished) {
-            var self = this;
+        _isInheritedOverride: function () {
+            return this._currentEntityId && this._currentOverrideStoreId !== null
+                && this._currentOverrideStoreId !== this.getEffectiveStoreId();
+        },
 
-            this._ajax(this.urls.saveDraft, data, 'POST').done(function (res) {
-                // The server forks an edit aimed at a published row into the working draft
-                // on its own and says so; that is the same outcome as forking here.
-                var forked = forkFromPublished || res.forked === true;
+        _applyDraftSave: function (response, generation, localDraft, current) {
+            var self = this,
+                entityId = response.entity_id || this._currentEntityId,
+                identityChanged = this._currentEntityId !== entityId || !this.hasDraft(),
+                state = this._getPanelState(),
+                revision;
 
-                if (res.success) {
-                    self.currentTemplateStatus('draft');
-                    self.hasDraft(true);
-                    self._currentEntityId = res.entity_id || self._currentEntityId;
-                    self.updateBadges();
-                    self.setStatus('ready', 'DRAFT SAVED');
+            this.currentTemplateStatus('draft');
+            this.hasDraft(true);
+            if (!this._currentEntityId || localDraft) {
+                this._currentOverrideStoreId = this.getEffectiveStoreId();
+            }
+            this._currentEntityId = entityId;
+            this.updateBadges();
 
-                    if (self.templateSidebar) {
-                        // Point the tree at the freshly forked draft before refreshing so
-                        // the sidebar selection stays in sync with what the editor shows.
-                        if (forked && res.entity_id) {
-                            self.templateSidebar.activeOverrideId(res.entity_id);
-                            self.templateSidebar.expandTemplate(self.currentTemplateId());
-                        }
+            if (this.templateSidebar) {
+                if ((localDraft || response.forked === true) && response.entity_id) {
+                    this.templateSidebar.activeOverrideId(response.entity_id);
+                    this.templateSidebar.expandTemplate(this.currentTemplateId());
+                }
+                this.templateSidebar.markDraft(this.currentTemplateId(), true);
+            }
 
-                        self.templateSidebar.markDraft(self.currentTemplateId(), true);
-                    }
+            if (this.draftManager && current) {
+                this.draftManager.markClean(generation);
+                this.draftManager.updateSavedTime();
+            }
 
-                    if (self.draftManager) {
-                        self.draftManager.markClean(generation);
-                        self.draftManager.updateSavedTime();
-                    }
+            if (this.draftListPanel && response.drafts) {
+                this.draftListPanel.setDrafts(response.drafts);
+            }
 
-                    if (self.draftListPanel && res.drafts) {
-                        self.draftListPanel.setDrafts(res.drafts);
-                    }
+            if (current) {
+                this.setStatus('ready', 'DRAFT SAVED');
+                this.statusBarText($t('Draft saved'));
+            }
 
-                    self.statusBarText('Draft saved');
+            if (identityChanged) {
+                // The new ID changes panel context but leaves the rendered buffers intact.
+                state.change(false);
+            }
 
-                    setTimeout(function () {
+            if (current) {
+                revision = state.snapshot().revision;
+                clearTimeout(this._savedStatusTimer);
+                this._savedStatusTimer = setTimeout(function () {
+                    if (state.snapshot().revision === revision && !self._saveDraftInFlight) {
                         self.setStatus('ready');
-                    }, 2000);
-                } else {
-                    self.setStatus('error', 'ERROR');
-                    self.statusBarText(res.message || 'Failed to save draft');
-                    uiAlert({
-                        title: $.mage.__('Save Failed'),
-                        content: res.message || $.mage.__('An error occurred while saving the draft.')
-                    });
-                }
-            }).fail(function (xhr, textStatus) {
-                // A save we aborted ourselves (switching template fires
-                // _abortPendingRequests) is not a network failure and must not raise a
-                // blocking alert over a template the user has already left.
-                if (textStatus === 'abort') {
-                    return;
-                }
+                    }
+                }, 2000);
+            }
+        },
 
-                self.setStatus('error', 'ERROR');
-                self.statusBarText('Failed to save draft');
-                uiAlert({
-                    title: $.mage.__('Save Failed'),
-                    content: $.mage.__('A network error occurred while saving the draft. Please try again.')
-                });
-            }).always(function () {
-                self._saveDraftInFlight = false;
-            });
+        _showDraftSaveError: function (message) {
+            var detail = message || $t('An error occurred while saving the draft.');
+
+            this.setStatus('error', 'ERROR');
+            this.statusBarText(detail);
+            uiAlert({title: $t('Save Failed'), content: htmlText.escape(detail)});
         },
 
         /**
@@ -2085,6 +2321,7 @@ define([
                     self._currentEntityId = saveRes.entity_id;
                     self.updateBadges();
                     self.setStatus('ready', 'DRAFT CREATED');
+                    self._touchPanelRevision();
 
                     if (self.templateSidebar) {
                         self.templateSidebar.refresh().done(function () {
@@ -2120,21 +2357,33 @@ define([
         },
 
         /**
-         * Publish the current template. Saves a draft first, then publishes it.
+         * Publish the current template: store what is on screen and publish it, in one request.
          *
          * @param {string} [comment]
+         * @param {number} [approvedRevision]
          */
-        publishTemplate: function (comment) {
+        publishTemplate: function (comment, approvedRevision) {
             var self = this,
-                content = this.templateEditor ? this.templateEditor.getValue() : '',
-                templateId;
+                state = this._getPanelState(),
+                context = state.snapshot(),
+                revision = approvedRevision === undefined ? context.revision : approvedRevision,
+                load = state.generation(),
+                content;
 
-            if (!this.currentTemplateId()) {
+            if (this._saveDraftInFlight || this._isDestructiveBusy() || !isApproved()) {
                 return;
             }
 
-            templateId = this.currentTemplateId();
+            function sameSelection() {
+                return self._isCurrentSelection(load, context.storeId);
+            }
 
+            function isApproved() {
+                return sameSelection() && !panelOperation.guard(state.snapshot(), revision, true);
+            }
+
+            content = this.templateEditor ? this.templateEditor.getValue() : '';
+            this._publishing = true;
             this.setStatus('saving', 'PUBLISHING');
 
             // Of every path that stores Tailwind CSS this is the one whose result is put
@@ -2143,10 +2392,12 @@ define([
                 var data,
                     generation;
 
-                // Started for one template, resumed under another: publishing now would
-                // put this body under that name. Give up instead; the load that replaced
-                // this template owns the editor's status from here.
-                if (self.currentTemplateId() !== templateId) {
+                if (!isApproved()) {
+                    self._publishing = false;
+                    if (sameSelection()) {
+                        self._showChangedPublish();
+                    }
+
                     return;
                 }
 
@@ -2160,15 +2411,25 @@ define([
                 data = self.getSaveData();
                 data.status = 'draft';
 
-                self._sendPublish(data, generation, comment);
+                self._sendPublish(data, generation, comment, sameSelection);
             }, function () {
+                self._publishing = false;
+                if (!sameSelection()) {
+                    return;
+                }
+
                 self.setStatus('error', 'ERROR');
                 self.statusBarText($t('Not published: the Tailwind styles did not finish compiling'));
                 uiAlert({
                     title: $t('Styles Are Still Compiling'),
                     content: $t('The Tailwind styles for this template did not finish compiling, so nothing was published. Check that the editor can reach the Tailwind script, then publish again.')
                 });
-            });
+            }, isApproved);
+        },
+
+        _showChangedPublish: function () {
+            this.setStatus(this.draftManager && this.draftManager.isDirty() ? 'modified' : 'ready');
+            this.statusBarText($t('The template changed. Review it and confirm publication again.'));
         },
 
         /**
@@ -2200,88 +2461,120 @@ define([
         },
 
         /**
-         * Save the payload as a draft and, once stored, publish that draft.
+         * Store the payload and publish it, with one request.
+         *
+         * The request carries the content, the order to publish it and the version comment, so
+         * the server records the version from the content this request stored, under the
+         * administrator who sent it. A save of the same row by someone else cannot slip in
+         * between a save and a later publication by id. The server decides whether the content
+         * is written onto the row on screen or into a draft that is then published.
          *
          * @param {Object} data - Payload already built by getSaveData().
          * @param {number|undefined} generation - Revision the payload was read at.
          * @param {string} [comment] - Version comment recorded with the publish.
+         * @param {Function} sameSelection
          * @return {void}
          * @private
          */
-        _sendPublish: function (data, generation, comment) {
+        _sendPublish: function (data, generation, comment, sameSelection) {
+            var self = this,
+                request;
+
+            data.publish_now = 1;
+            data.version_comment = comment || '';
+            request = this._ajax(this.urls.saveDraft, data, 'POST', this._operationRequestTimeout);
+
+            // A submitted publication must finish recording its version even after navigation.
+            this._publicationRequest = request;
+            request.always(function () {
+                if (self._publicationRequest === request) {
+                    self._publicationRequest = null;
+                }
+            });
+            this._awaitPublication(request, generation, sameSelection);
+        },
+
+        /**
+         * Show the outcome of a publication request, if the editor still shows what it published.
+         *
+         * The answer names the row that is live now and whether it is switched on, so the switch
+         * in the toolbar acts on that row as it is, not on the publication it replaced.
+         *
+         * @param {Object} request
+         * @param {number|undefined} generation - Revision the published content was read at.
+         * @param {Function} sameSelection
+         * @return {void}
+         * @private
+         */
+        _awaitPublication: function (request, generation, sameSelection) {
             var self = this;
 
-            // Only a publish may write onto the published row; any other save aimed at it is
-            // forked into the working draft by the server.
-            data.intent = 'publish';
+            request.done(function (res) {
+                // The sidebar lists every template, so it shows the publication even when the
+                // editor has moved on to another one.
+                if (res && res.success) {
+                    self._refreshSidebar();
+                }
 
-            this._ajax(this.urls.saveDraft, data, 'POST').done(function (saveRes) {
-                if (!saveRes.success || !saveRes.entity_id) {
-                    self.setStatus('error', 'ERROR');
-                    self.statusBarText('Failed to save before publishing');
-
+                if (!sameSelection()) {
                     return;
                 }
 
-                self._ajax(self.urls.publish, {
-                    entity_id: saveRes.entity_id,
-                    version_comment: comment || ''
-                }, 'POST').done(function (res) {
-                    if (res.success) {
-                        self.currentTemplateStatus('published');
-                        self.hasDraft(false);
-                        self.hasPublished(true);
-                        self._currentEntityId = res.entity_id || null;
-                        self.updateBadges();
-                        self.setStatus('ready', 'PUBLISHED');
+                if (res && res.success) {
+                    self.currentTemplateStatus('published');
+                    self.hasDraft(false);
+                    self.hasPublished(true);
+                    self.isOverrideActive(res.is_active !== false);
+                    self._currentEntityId = res.entity_id || null;
+                    self._publishedEntityId = self._currentEntityId;
+                    self._currentOverrideStoreId = self.getEffectiveStoreId();
+                    self.publicationWindow(res.window || null);
 
-                        if (self.templateSidebar) {
-                            self.templateSidebar.refresh();
-                        }
+                    if (self.schedulePanel) {
+                        self.publicationActiveTo(self.schedulePanel.getDates().active_to);
+                        self.schedulePanel.setWindow(self.publicationWindow(), res.window_now || null);
+                    }
 
-                        if (self.draftManager) {
-                            self.draftManager.markClean(generation);
-                        }
+                    self.updateBadges();
+                    self.setStatus('ready', 'PUBLISHED');
+                    self._touchPanelRevision();
 
-                        self.statusBarText('Template published successfully');
+                    if (self.draftManager) {
+                        self.draftManager.markClean(generation);
+                    }
 
-                        setTimeout(function () {
+                    self.statusBarText('Template published successfully');
+
+                    setTimeout(function () {
+                        if (sameSelection() && (!self.draftManager || !self.draftManager.isDirty())) {
                             self.setStatus('ready');
-                        }, 2000);
-                    } else {
-                        self.setStatus('error', 'ERROR');
-                        self.statusBarText(res.message || 'Publish failed');
-                        uiAlert({
-                            title: $.mage.__('Publish Failed'),
-                            content: res.message || $.mage.__('An error occurred while publishing the template.')
-                        });
-                    }
-                }).fail(function (xhr, textStatus) {
-                    // Aborted by a template switch rather than failed — the editor has
-                    // already left this template, so say nothing about it.
-                    if (textStatus === 'abort') {
-                        return;
-                    }
-
+                        }
+                    }, 2000);
+                } else {
                     self.setStatus('error', 'ERROR');
-                    self.statusBarText('Failed to publish template');
+                    self.statusBarText(res && res.message || 'Publish failed');
                     uiAlert({
                         title: $.mage.__('Publish Failed'),
-                        content: $.mage.__('A network error occurred while publishing the template. Please try again.')
+                        content: htmlText.escape(
+                            res && res.message || $.mage.__('An error occurred while publishing the template.')
+                        )
                     });
-                });
+                }
             }).fail(function (xhr, textStatus) {
-                // Aborted by a template switch rather than failed — see above.
-                if (textStatus === 'abort') {
+                // Aborted by a template switch rather than failed — the editor has
+                // already left this template, so say nothing about it.
+                if (textStatus === 'abort' || !sameSelection()) {
                     return;
                 }
 
                 self.setStatus('error', 'ERROR');
-                self.statusBarText('Failed to save before publishing');
+                self.statusBarText('Failed to publish template');
                 uiAlert({
                     title: $.mage.__('Publish Failed'),
-                    content: $.mage.__('Failed to save the draft before publishing. Please try again.')
+                    content: $.mage.__('A network error occurred while publishing the template. Please try again.')
                 });
+            }).always(function () {
+                self._publishing = false;
             });
         },
 
@@ -2289,40 +2582,52 @@ define([
          * Discard the current draft after user confirmation.
          */
         discardDraft: function () {
-            var self = this;
+            var self = this,
+                state = this._getPanelState(),
+                context = state.snapshot(),
+                generation = state.generation();
 
-            if (!this.currentTemplateId()) {
+            if (!context.ready || context.templateStatus !== 'draft' || !context.overrideId) {
                 return;
             }
 
             this.showConfirm({
                 title: $.mage.__('Discard Draft'),
                 message: $.mage.__('Are you sure you want to discard this draft? The published version will remain active.'),
-                detail: self.currentTemplateId(),
+                detail: context.templateIdentifier,
                 actionLabel: $.mage.__('Discard'),
                 type: 'danger',
                 onConfirm: function () {
                     self.setStatus('saving', 'DISCARDING');
 
                     self._ajax(self.urls.deleteDraft, {
-                        template_identifier: self.currentTemplateId(),
-                        entity_id: self._currentEntityId || ''
-                    }, 'POST').done(function (res) {
+                        template_identifier: context.templateIdentifier,
+                        entity_id: context.overrideId
+                    }, 'POST', self._operationRequestTimeout).done(function (res) {
+                        // The draft is gone whichever template is on screen now, so the sidebar
+                        // must stop listing it; the editor itself is only updated for this one.
+                        if (res.success) {
+                            self._refreshSidebar();
+                        }
+
+                        if (!self._isCurrentSelection(generation, context.storeId)) {
+                            return;
+                        }
+
                         if (res.success) {
                             self.hasDraft(false);
                             self._currentEntityId = null;
-
-                            if (self.templateSidebar) {
-                                self.templateSidebar.refresh();
-                            }
-
                             self.statusBarText('Draft discarded');
-                            self.loadTemplate(self.currentTemplateId());
+                            self.loadTemplate(context.templateIdentifier);
                         } else {
                             self.setStatus('error', 'ERROR');
                             self.statusBarText(res.message || 'Failed to discard draft');
                         }
-                    }).fail(function () {
+                    }).fail(function (xhr, status) {
+                        if (status === 'abort' || !self._isCurrentSelection(generation, context.storeId)) {
+                            return;
+                        }
+
                         self.setStatus('error', 'ERROR');
                         self.statusBarText('Failed to discard draft');
                     });
@@ -2334,24 +2639,36 @@ define([
          * Reset the template to the Magento default after user confirmation.
          */
         resetTemplate: function () {
-            var self = this;
+            var self = this,
+                state = this._getPanelState(),
+                context = state.snapshot(),
+                generation = state.generation();
 
-            if (!this.currentTemplateId()) {
+            if (!context.ready) {
                 return;
             }
 
             this.showConfirm({
                 title: $.mage.__('Reset to Default'),
                 message: $.mage.__('This will permanently remove all customizations for this template and revert to the Magento default. This cannot be undone.'),
-                detail: self.currentTemplateId(),
+                detail: context.templateIdentifier,
                 actionLabel: $.mage.__('Reset to Default'),
                 type: 'danger',
                 onConfirm: function () {
                     self.setStatus('saving', 'RESETTING');
 
                     self._ajax(self.urls.reset, {
-                        template_identifier: self.currentTemplateId()
-                    }, 'POST').done(function (res) {
+                        template_identifier: context.templateIdentifier
+                    }, 'POST', self._operationRequestTimeout).done(function (res) {
+                        // The overrides are gone whichever template is on screen now; see discardDraft.
+                        if (res.success) {
+                            self._refreshSidebar();
+                        }
+
+                        if (!self._isCurrentSelection(generation, context.storeId)) {
+                            return;
+                        }
+
                         if (res.success) {
                             self.currentTemplateStatus('');
                             self.hasDraft(false);
@@ -2363,23 +2680,34 @@ define([
                             }
 
                             self.updateBadges();
-
-                            if (self.templateSidebar) {
-                                self.templateSidebar.refresh();
-                            }
-
                             self.statusBarText('Template reset to default');
-                            self.loadTemplate(self.currentTemplateId());
+                            self.loadTemplate(context.templateIdentifier);
                         } else {
                             self.setStatus('error', 'ERROR');
                             self.statusBarText(res.message || 'Failed to reset template');
                         }
-                    }).fail(function () {
+                    }).fail(function (xhr, status) {
+                        if (status === 'abort' || !self._isCurrentSelection(generation, context.storeId)) {
+                            return;
+                        }
+
                         self.setStatus('error', 'ERROR');
                         self.statusBarText('Failed to reset template');
                     });
                 }
             });
+        },
+
+        /**
+         * Reload the sidebar's list of templates and overrides, when there is a sidebar.
+         *
+         * @return {void}
+         * @private
+         */
+        _refreshSidebar: function () {
+            if (this.templateSidebar) {
+                this.templateSidebar.refresh();
+            }
         },
 
         /**
@@ -2461,11 +2789,18 @@ define([
                         self.templateSidebar.refresh();
                     }
 
-                    if (self._currentEntityId && String(self._currentEntityId) === String(self._editScheduleEntityId)) {
-                        if (self.schedulePanel) {
-                            self.schedulePanel.setDates(res.active_from || '', res.active_to || '');
-                            self.updateBadges();
-                        }
+                    // Over a draft the notice and the panel describe the published version, so its
+                    // new dates apply as much as those of the row on screen do.
+                    if (self._describesRowOnScreen(self._editScheduleEntityId)) {
+                        self.publicationWindow(res.window || null);
+                        self.publicationActiveTo(res.active_to || '');
+                        self._setScheduleDates(
+                            res.active_from || '',
+                            res.active_to || '',
+                            self.publicationWindow(),
+                            res.window_now || null
+                        );
+                        self.updateBadges();
                     }
 
                     self._editScheduleEntityId = null;
@@ -2478,7 +2813,7 @@ define([
                     self.statusBarText(res.message || 'Failed to update schedule');
                     uiAlert({
                         title: $.mage.__('Schedule Update Failed'),
-                        content: res.message || $.mage.__('Failed to update schedule.')
+                        content: htmlText.escape(res.message || $.mage.__('Failed to update schedule.'))
                     });
                     self._editScheduleEntityId = null;
                 }
@@ -2564,21 +2899,47 @@ define([
             this.confirmModalDetail(params.detail || '');
             this.confirmModalAction(params.actionLabel || $.mage.__('Confirm'));
             this.confirmModalType(params.type || 'danger');
+            this.confirmModalNotice('');
             this._confirmCallback = params.onConfirm || null;
+            this._confirmRevision = this._getPanelState().snapshot().revision;
             this.confirmModalVisible(true);
         },
 
         /**
          * Accept the confirmation and execute the callback.
          */
+        /**
+         * Run the confirmed action, or keep the dialog open and say why it cannot run yet.
+         *
+         * An action confirmed for a template that changed since the dialog opened is not run: the
+         * dialog stays, says so, and the next confirmation, given after the change, runs it.
+         */
         acceptConfirm: function () {
-            var cb = this._confirmCallback;
+            var cb = this._confirmCallback,
+                current = this._getPanelState().snapshot().revision;
 
-            this.confirmModalVisible(false);
-            this._confirmCallback = null;
+            if (this._saveDraftInFlight || this._isDestructiveBusy()) {
+                this.confirmModalNotice($t('Wait until the current operation finishes, then confirm again.'));
 
-            if (typeof cb === 'function') {
-                cb();
+                return;
+            }
+
+            if (current !== this._confirmRevision) {
+                this._confirmRevision = current;
+                this.confirmModalNotice($t('The template changed. Review it and confirm again.'));
+
+                return;
+            }
+
+            this._confirming = true;
+            this.cancelConfirm();
+
+            try {
+                if (typeof cb === 'function') {
+                    cb();
+                }
+            } finally {
+                this._confirming = false;
             }
         },
 
@@ -2587,7 +2948,9 @@ define([
          */
         cancelConfirm: function () {
             this.confirmModalVisible(false);
+            this.confirmModalNotice('');
             this._confirmCallback = null;
+            this._confirmRevision = null;
         },
 
         /**
@@ -2717,7 +3080,11 @@ define([
                 return;
             }
 
-            this._ajax(this.urls.toggleActive, {entity_id: published}, 'POST').done(function (res) {
+            // The request names the state wanted, so it means the same whatever the stored state is.
+            this._ajax(this.urls.toggleActive, {
+                entity_id: published,
+                is_active: this.isOverrideActive() ? 0 : 1
+            }, 'POST').done(function (res) {
                 if (res.success) {
                     self.isOverrideActive(res.is_active);
                     self.statusBarText(res.message || '');
@@ -2739,72 +3106,161 @@ define([
         },
 
         /**
-         * Load and display the published (live) version of the current template
+         * Whether the schedule panel and the notice describe the given row
+         *
+         * They describe the row on screen, and over a draft the published version as well. The
+         * default template describes no publication, so in its view they describe nothing.
+         *
+         * @param {number|string|null} entityId
+         * @return {boolean}
+         */
+        _describesRowOnScreen: function (entityId) {
+            if (this.viewingDefault()) {
+                return false;
+            }
+
+            return [this._currentEntityId, this._publishedEntityId].some(function (shown) {
+                return !!shown && String(shown) === String(entityId);
+            });
+        },
+
+        /**
+         * The notice over a draft: what this template's own publication is, and what publishing does
+         *
+         * A copy of the template made for a theme is another template, so the notice says nothing
+         * about what an email is sent with. Read inside a binding, it follows the observables it reads.
+         *
+         * A publication without dates replaces only the undated version of its scope. A switched-on
+         * version whose dates include today outranks every undated one, so while the server judges
+         * its dates open a publication without dates waits until they end — and, when the version
+         * has no end date, until its dates are changed or it is switched off.
+         *
+         * @return {string}
+         */
+        draftNoticeText: function () {
+            if (!this.hasPublished()) {
+                return $t('This is a draft — your changes are saved but not published yet. Publish this draft to make it this template\'s published version.');
+            }
+
+            if (!this.isOverrideActive()) {
+                return $t('You are editing a draft — these changes are not live yet. This template\'s published version is switched off. Publish this draft to replace it.');
+            }
+
+            if (this.publicationWindow() !== 'open') {
+                return $t('You are editing a draft — these changes are not live yet. This template\'s published version is still switched on. Publish this draft to replace it.');
+            }
+
+            return this.publicationActiveTo()
+                ? $t('You are editing a draft — these changes are not live yet. This template\'s published version is switched on for dates that include today. Published without dates, this draft takes effect only after those dates end.')
+                : $t('You are editing a draft — these changes are not live yet. This template\'s published version is switched on from a start date with no end date. Published without dates, this draft takes effect only after that version\'s dates are changed or it is switched off.');
+        },
+
+        /**
+         * The notice over a published version while a newer draft exists: whether it is switched on
+         *
+         * The version shown may be a switched-off one, which sends nothing.
+         *
+         * @return {string}
+         */
+        liveNoticeText: function () {
+            return this.isOverrideActive()
+                ? $t('You are viewing the published version, which is switched on. Your unpublished draft has newer changes that are not live yet.')
+                : $t('You are viewing the published version, which is switched off. Your unpublished draft has newer changes that are not published yet.');
+        },
+
+        /**
+         * Load and display the published version of the current template
          * so the user can compare it against the draft they are editing.
+         *
+         * The server names this template's own published version for the selected store view: the
+         * one in use today, else the newest switched-off one. The one published last may not be in
+         * use yet, and an inherited All Store Views publication may be the one that is.
          */
         viewPublishedVersion: function () {
-            var publishedEntityId = this._getPublishedEntityId();
+            var self = this,
+                identifier = this.currentTemplateId(),
+                generation = this._getPanelState().generation(),
+                storeId = this.getEffectiveStoreId(),
+                unavailable = $t('The published version could not be found. Please try again.');
 
-            if (!this.currentTemplateId() || !publishedEntityId) {
+            if (!identifier || !this._getPublishedEntityId()) {
                 return;
             }
 
-            this.viewingDefault(false);
-            this.loadTemplate(this.currentTemplateId(), publishedEntityId);
-        },
+            this._ajax(this.urls.livePublication, {
+                template_identifier: identifier
+            }, 'GET', this._operationRequestTimeout).done(function (res) {
+                if (!self._isCurrentSelection(generation, storeId)) {
+                    return;
+                }
 
-        /**
-         * Switch from the published (live) version back to editing the working draft.
-         */
-        editWorkingDraft: function () {
-            if (!this.currentTemplateId()) {
-                return;
-            }
+                if (!res || !res.success) {
+                    self.statusBarText(unavailable);
 
-            this.viewingDefault(false);
-            // Use the known working-draft id when available; otherwise pass no entity id
-            // so the server resolves the existing draft for this template/store. The
-            // notice only shows while a draft exists, so a draft is always found.
-            this.loadTemplate(this.currentTemplateId(), this._workingDraftEntityId || null);
-        },
+                    return;
+                }
 
-        /**
-         * Pick the working draft entity id from the loaded draft override data — the most
-         * recent one (highest entity id), matching how the sidebar pairs a draft with its
-         * published version.
-         *
-         * The server serializes drafts as an entity-id-keyed object (collection items are
-         * keyed by id), not a sequential array, so this iterates keys rather than relying
-         * on Array length/indexing.
-         *
-         * @param {Object|Array<Object>} drafts
-         * @return {number|null}
-         */
-        _pickWorkingDraftId: function (drafts) {
-            var id = null;
+                if (!res.entity_id) {
+                    self.statusBarText($t('This template has no published version for this store view right now.'));
 
-            if (!drafts || typeof drafts !== 'object') {
-                return null;
-            }
+                    return;
+                }
 
-            Object.keys(drafts).forEach(function (key) {
-                var candidate = parseInt(drafts[key] && drafts[key].entity_id, 10);
-
-                if (!isNaN(candidate) && (id === null || candidate > id)) {
-                    id = candidate;
+                self.loadTemplate(identifier, res.entity_id, null, false);
+            }).fail(function (xhr, textStatus) {
+                if (textStatus !== 'abort' && self._isCurrentSelection(generation, storeId)) {
+                    self.statusBarText(unavailable);
                 }
             });
+        },
 
-            return id;
+        /**
+         * Switch from the published version back to editing the working draft.
+         */
+        editWorkingDraft: function () {
+            var self = this,
+                outcome = $.Deferred(),
+                expectsDraft = this.hasDraft(),
+                unavailable = $t('There is no active draft for this template.');
+
+            if (!this.currentTemplateId()) {
+                this.statusBarText(unavailable);
+
+                return outcome.resolve({success: false}).promise();
+            }
+
+            this.loadTemplate(this.currentTemplateId(), null, null, false).done(function (response) {
+                if (expectsDraft && response && response.success && response.template
+                    && response.template.status === 'published') {
+                    self.statusBarText(unavailable);
+                    outcome.resolve({success: false});
+
+                    return;
+                }
+
+                outcome.resolve(response);
+            }).fail(outcome.reject);
+
+            return outcome.promise();
         },
 
         openPublishDialog: function () {
             var self = this,
+                context = this._getPanelState().snapshot(),
                 dates = this.schedulePanel
                     ? this.schedulePanel.getDates()
                     : {active_from: '', active_to: ''},
                 summary = this._computeChangesSummary(),
-                storeName = this._getCurrentStoreName();
+                storeName = this._getCurrentStoreName(),
+                refusal;
+
+            refusal = this._publishRefusal(context);
+
+            if (refusal) {
+                this.statusBarText(refusal);
+
+                return;
+            }
 
             if (this.publishDialog) {
                 this.publishDialog.open({
@@ -2812,8 +3268,14 @@ define([
                     activeTo: dates.active_to,
                     changesSummary: summary,
                     targetStore: storeName,
-                    templateName: this.currentTemplateId(),
+                    templateName: context.templateIdentifier,
                     onPublish: function (comment, scheduleFrom, scheduleTo) {
+                        if (self._getPanelState().snapshot().revision !== context.revision) {
+                            self._showChangedPublish();
+
+                            return;
+                        }
+
                         if (self.schedulePanel && (scheduleFrom || scheduleTo)) {
                             self.schedulePanel.setDates(scheduleFrom, scheduleTo);
                         } else if (self.schedulePanel && !scheduleFrom && !scheduleTo) {
@@ -2821,10 +3283,35 @@ define([
                         }
 
                         self.updateBadges();
-                        self.publishTemplate(comment);
+                        self.publishTemplate(comment, context.revision);
                     }
                 });
             }
+        },
+
+        /**
+         * Why publishing cannot start now, or an empty string when it can.
+         *
+         * @param {Object} context - Snapshot of the panel state.
+         * @return {string}
+         * @private
+         */
+        _publishRefusal: function (context) {
+            var reasons = {
+                    not_ready: $t('Wait until the template has loaded, then publish.'),
+                    read_only: $t('This version cannot be published. Go back to the draft to publish your changes.')
+                },
+                guarded = panelOperation.guard(context, context.revision, true);
+
+            if (this._saveDraftInFlight) {
+                return $t('Wait until the draft is saved, then publish.');
+            }
+
+            if (this._isDestructiveBusy()) {
+                return $t('Wait until the current operation finishes, then publish.');
+            }
+
+            return guarded ? reasons[guarded] || '' : '';
         },
 
         /**
@@ -2938,6 +3425,191 @@ define([
 
             return '';
         },
+
+        /** @return {import('./email-editor/editor-panels').EditorPanelApi} */
+        getEditorPanelApi: function () {
+            var self = this;
+
+            if (!this._editorPanelApi) {
+                this._editorPanelApi = editorPanels.create(this._getPanelState(), {
+                    defer: $.Deferred,
+                    readBuffers: this._readPanelBuffers.bind(this),
+                    writeBuffers: this._writePanelBuffers.bind(this),
+                    navigate: this._navigatePanel.bind(this),
+                    loadVariables: function () {
+                        return self._ajax(self.urls.variableLoadGroups, {template_id: self.currentTemplateId()},
+                            'GET', self._operationRequestTimeout);
+                    },
+                    loadTemplates: function () {
+                        return self._ajax(self.urls.loadList, {}, 'GET', self._operationRequestTimeout);
+                    },
+                    defaultSource: function () {
+                        return Object.assign({}, self._defaultSource);
+                    },
+                    isDestructiveBusy: this._isDestructiveBusy.bind(this),
+                    preview: function (revision) {
+                        return self.renderPreview(revision);
+                    },
+                    save: function (revision, signal) {
+                        return self.saveDraft(false, revision, signal);
+                    }
+                });
+            }
+
+            return this._editorPanelApi;
+        },
+
+        _getPanelState: function () {
+            var self = this;
+
+            if (!this._panelState) {
+                this._panelState = panelState.create(function () {
+                    return {
+                        storeId: self.getEffectiveStoreId(),
+                        storeName: self._getCurrentStoreName(),
+                        templateIdentifier: self.currentTemplateId(),
+                        templateStatus: self.currentTemplateStatus() || '',
+                        legacyId: Number(self._legacyId) || null,
+                        overrideId: Number(self._currentEntityId) || null,
+                        overrideStoreId: self._currentOverrideStoreId,
+                        hasDraft: !!self.hasDraft(),
+                        hasPublished: !!self.hasPublished(),
+                        readOnly: self.viewingDefault() || self.isReadOnly(),
+                        viewingDefault: self.viewingDefault()
+                    };
+                }, function (error) {
+                    if (window.console && typeof window.console.warn === 'function') {
+                        window.console.warn('[EmailTemplateEditor] A panel subscriber failed.', error);
+                    }
+                });
+            }
+
+            return this._panelState;
+        },
+
+        _readPanelBuffers: function () {
+            return {
+                content: this.templateEditor ? this.templateEditor.getValue() : '',
+                subject: this.subject() || '',
+                customCss: this.customCssEditor ? this.customCssEditor.getValue() : '',
+                themeCss: this.themeEditor ? this.themeEditor.getThemeCss() : ''
+            };
+        },
+
+        /** @param {import('./email-editor/editor-panels').BufferPatch} patch */
+        _writePanelBuffers: function (patch) {
+            var previous = this._readPanelBuffers(),
+                next;
+
+            this._suppressChangeEvents = true;
+            try {
+                if (typeof patch.content === 'string' && patch.content !== previous.content && this.templateEditor) {
+                    this.templateEditor.setValue(patch.content);
+                }
+                if (typeof patch.subject === 'string' && patch.subject !== previous.subject) {
+                    this.subject(patch.subject);
+                }
+                if (typeof patch.customCss === 'string' && patch.customCss !== previous.customCss && this.customCssEditor) {
+                    this.customCssEditor.setValue(patch.customCss);
+                }
+            } finally {
+                this._suppressChangeEvents = false;
+            }
+
+            next = this._readPanelBuffers();
+            if (next.content !== previous.content || next.subject !== previous.subject || next.customCss !== previous.customCss) {
+                this.onContentChange();
+            }
+
+            return next;
+        },
+
+        _navigatePanel: function (identifier, revision, workingDraft) {
+            var self = this,
+                state = this._getPanelState(),
+                context = state.snapshot(),
+                reply = panelOperation.create($.Deferred(), state.snapshot),
+                refusal = panelOperation.guard(context, revision, false, !workingDraft && state.canSelect()),
+                generation = state.generation() + 1,
+                request;
+
+            if (refusal) {
+                reply.finish(refusal);
+            } else if (this._isDestructiveBusy() || this._saveDraftInFlight || this._isConfirmationOpen()) {
+                reply.finish('busy');
+            } else if (typeof identifier !== 'string' || !identifier.trim()) {
+                reply.finish('invalid');
+            } else if (workingDraft && !context.readOnly) {
+                reply.finish('success');
+            } else if (this.draftManager && this.draftManager.isDirty()) {
+                reply.finish('dirty');
+            } else {
+                request = workingDraft
+                    ? this.editWorkingDraft()
+                    : this.loadTemplate(identifier.trim(), null, null, false);
+
+                request.done(function (response) {
+                    if (state.generation() !== generation) {
+                        reply.finish('superseded');
+
+                        return;
+                    }
+
+                    if (!response || !response.success || !state.snapshot().ready) {
+                        reply.finish('failure');
+
+                        return;
+                    }
+
+                    if (self.templateSidebar) {
+                        self.templateSidebar.activeId(self.currentTemplateId());
+                        self.templateSidebar.activeOverrideId(self._currentEntityId);
+                        self.templateSidebar.activeLegacyId(self._legacyId);
+                        self.templateSidebar.expandTemplate(self.currentTemplateId());
+                    }
+                    reply.finish('success');
+                }).fail(function (xhr, status) {
+                    reply.finish(state.generation() === generation ? panelOperation.transportStatus(status) : 'superseded');
+                });
+            }
+
+            return reply.promise;
+        },
+
+        _isDestructiveBusy: function () {
+            return this._publishing || this._confirming || this._confirmedRequests.size > 0;
+        },
+
+        _isConfirmationOpen: function () {
+            return this.confirmModalVisible() || (this.publishDialog && this.publishDialog.isVisible());
+        },
+
+        _touchPanelRevision: function () {
+            var preview = this._previewOperation,
+                save = this._saveOperation,
+                retry = save && !this._draftSaveRequest && this.draftManager && this.draftManager.isDirty();
+
+            this._getPanelState().change();
+            if (preview) {
+                preview.finish('superseded');
+            }
+            if (save) {
+                save.finish('superseded');
+            }
+            if (retry) {
+                this.draftManager.reschedule();
+            }
+        },
+
+        _retirePanelOperations: function (status) {
+            clearTimeout(this._previewDebounceTimer);
+            this._previewDebounceTimer = null;
+            this._cancelPreview(status);
+            if (this._saveOperation) {
+                this._saveOperation.finish(status);
+            }
+        },
+
 
         /**
          * Toggle the more actions dropdown menu.
@@ -3149,6 +3821,12 @@ define([
          * Clean up timers and subscriptions when the component is destroyed.
          */
         destroy: function () {
+            this._getPanelState().dispose();
+            this._retirePanelOperations('cancelled');
+            this._abortPendingRequests();
+            clearTimeout(this._savedStatusTimer);
+            clearTimeout(this._sidebarLoadTimer);
+
             if (this._previewDebounceTimer) {
                 clearTimeout(this._previewDebounceTimer);
                 this._previewDebounceTimer = null;

@@ -150,9 +150,10 @@ function create() {
      * A value worked out from others, kept current as they change
      *
      * @param {Function} evaluator
+     * @param {Object} [owner] what `this` is inside the evaluator, as Knockout's second argument
      * @return {Function}
      */
-    function computed(evaluator) {
+    function computed(evaluator, owner) {
         var value,
             subscribers = createSubscribers(),
             subscriptions = [],
@@ -186,7 +187,7 @@ function create() {
             contexts.push(collected);
 
             try {
-                value = evaluator();
+                value = evaluator.call(owner);
                 evaluations++;
             } finally {
                 contexts.pop();
