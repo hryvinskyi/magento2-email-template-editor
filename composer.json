@@ -21,7 +21,8 @@
         "magento/module-backend": "*"
     },
     "suggest": {
-        "hryvinskyi/magento2-email-template-editor-llm": "Adds an AI assistant that reads and changes the open draft through a chat"
+        "hryvinskyi/magento2-email-template-editor-llm": "Adds an AI assistant that reads and changes the open draft through a chat",
+        "hryvinskyi/magento2-email-template-editor-mcp": "Lets MCP clients read templates, render previews and save drafts through hryvinskyi/magento2-mcp-server"
     },
     "autoload": {
         "files": [

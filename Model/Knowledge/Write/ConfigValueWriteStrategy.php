@@ -13,7 +13,7 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\OriginInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\VariableKnowledgeInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ConfigPathWritabilityInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ReferenceValueWriteStrategyInterface;
-use Magento\Backend\Model\Auth\Session as AuthSession;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Magento\Config\Model\PreparedValueFactory;
 use Magento\Framework\App\Cache\Type\Config as ConfigCacheType;
 use Magento\Framework\App\Cache\TypeListInterface;
@@ -75,7 +75,7 @@ class ConfigValueWriteStrategy implements ReferenceValueWriteStrategyInterface
      *        the new value, which is what makes the field's validation run
      * @param ConfigResource $configResource Persists the prepared value
      * @param TypeListInterface $cacheTypeList Marks the configuration cache as needing a refresh
-     * @param AuthSession $authSession Who is making the change, for the record of it
+     * @param SignedInAdministratorInterface $administrator Who is making the change, for the record of it
      * @param LoggerInterface $logger Where changes to the configuration made from here are recorded
      * @param MessageManagerInterface $messageManager How the administrator is told that a change was
      *        made with something about it left unfinished, since the change itself succeeded and
@@ -86,7 +86,7 @@ class ConfigValueWriteStrategy implements ReferenceValueWriteStrategyInterface
         private readonly PreparedValueFactory $preparedValueFactory,
         private readonly ConfigResource $configResource,
         private readonly TypeListInterface $cacheTypeList,
-        private readonly AuthSession $authSession,
+        private readonly SignedInAdministratorInterface $administrator,
         private readonly LoggerInterface $logger,
         private readonly MessageManagerInterface $messageManager
     ) {
@@ -214,8 +214,7 @@ class ConfigValueWriteStrategy implements ReferenceValueWriteStrategyInterface
      */
     private function record(string $path, string $scope, int $scopeId): void
     {
-        $adminUser = $this->authSession->getUser();
-        $adminUserId = $adminUser === null ? null : $adminUser->getId();
+        $administrator = $this->administrator->current();
 
         $this->logger->info(
             sprintf(
@@ -224,9 +223,7 @@ class ConfigValueWriteStrategy implements ReferenceValueWriteStrategyInterface
                 $path,
                 $scope,
                 $scopeId,
-                // A session with nobody in it and a user whose identifier is not something that can
-                // be named leave the same gap in the trail, and are recorded as the same gap.
-                is_scalar($adminUserId) ? (string)$adminUserId : 'unknown'
+                $administrator === null ? 'unknown' : (string)$administrator['id']
             )
         );
     }

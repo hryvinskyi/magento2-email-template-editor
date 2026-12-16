@@ -12,13 +12,12 @@ namespace Hryvinskyi\EmailTemplateEditor\Model;
 use Hryvinskyi\EmailTemplateEditor\Api\Css\EmailStylesheetCollectorInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\EditorContextFlagInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\EmailStoreResolverInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\PreviewPlaceholderInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateAreaResolverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplatePreviewFramerInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateRendererInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\UtilityCssGeneratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Exception\RenderingFailedException;
+use Hryvinskyi\EmailTemplateEditor\Model\Preview\MockLayoutPlaceholdersInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewThemeCssInterface;
 use Magento\Email\Model\Template;
 use Magento\Email\Model\TemplateFactory;
 use Magento\Framework\App\State;
@@ -30,8 +29,7 @@ class TemplateRenderer implements TemplateRendererInterface
     /**
      * @param TemplateAreaResolverInterface $areaResolver
      * @param EmailStylesheetCollectorInterface $stylesheets
-     * @param UtilityCssGeneratorInterface $utilityCssGenerator
-     * @param ThemeRepositoryInterface $themeRepository
+     * @param PreviewThemeCssInterface $themeCss
      * @param State $appState
      * @param Emulation $appEmulation
      * @param TemplateFactory $templateFactory
@@ -39,13 +37,12 @@ class TemplateRenderer implements TemplateRendererInterface
      * @param LoggerInterface $logger
      * @param EditorContextFlagInterface $editorContextFlag
      * @param TemplatePreviewFramerInterface $previewFramer
-     * @param PreviewPlaceholderInterface $placeholder
+     * @param MockLayoutPlaceholdersInterface $layoutPlaceholders
      */
     public function __construct(
         private readonly TemplateAreaResolverInterface $areaResolver,
         private readonly EmailStylesheetCollectorInterface $stylesheets,
-        private readonly UtilityCssGeneratorInterface $utilityCssGenerator,
-        private readonly ThemeRepositoryInterface $themeRepository,
+        private readonly PreviewThemeCssInterface $themeCss,
         private readonly State $appState,
         private readonly Emulation $appEmulation,
         private readonly TemplateFactory $templateFactory,
@@ -53,7 +50,7 @@ class TemplateRenderer implements TemplateRendererInterface
         private readonly LoggerInterface $logger,
         private readonly EditorContextFlagInterface $editorContextFlag,
         private readonly TemplatePreviewFramerInterface $previewFramer,
-        private readonly PreviewPlaceholderInterface $placeholder
+        private readonly MockLayoutPlaceholdersInterface $layoutPlaceholders
     ) {
     }
 
@@ -91,7 +88,7 @@ class TemplateRenderer implements TemplateRendererInterface
             }
 
             if ($isMockData) {
-                $content = $this->replaceLayoutDirectives($content);
+                $content = $this->layoutPlaceholders->replace($content);
             }
 
             $this->appEmulation->startEnvironmentEmulation($storeId, $area, true);
@@ -106,10 +103,12 @@ class TemplateRenderer implements TemplateRendererInterface
             // into the finished email - the same pass a real send goes through. When the editor
             // sends the theme it is showing, that theme supplies the tokens; otherwise the store's
             // default theme does.
-            $themeCss = $themeCssOverride !== null && trim($themeCssOverride) !== ''
-                ? $this->utilityCssGenerator->generate($themeCssOverride)
-                : $this->resolveThemeCss($storeId);
-            $this->stylesheets->assign($template, (string)$themeCss, (string)$tailwindCss, (string)$customCss);
+            $this->stylesheets->assign(
+                $template,
+                $this->themeCss->forStore($storeId, $themeCssOverride),
+                (string)$tailwindCss,
+                (string)$customCss
+            );
 
             $processedContent = $this->processInArea($area, $template, $variables);
 
@@ -207,52 +206,6 @@ class TemplateRenderer implements TemplateRendererInterface
         }
 
         return $processed;
-    }
-
-    /**
-     * Resolve theme CSS for the given store by loading the default theme
-     *
-     * @param int $storeId
-     * @return string|null
-     */
-    private function resolveThemeCss(int $storeId): ?string
-    {
-        try {
-            $theme = $this->themeRepository->getDefaultTheme($storeId);
-            if ($theme !== null && $theme->getThemeCss() !== null) {
-                return $this->utilityCssGenerator->generate($theme->getThemeCss());
-            }
-        } catch (\Exception $e) {
-            $this->logger->warning('Failed to resolve theme CSS: ' . $e->getMessage());
-        }
-
-        return null;
-    }
-
-    /**
-     * Replace {{layout}} directives with placeholder HTML since they require real DB entities
-     *
-     * @param string $content
-     * @return string
-     */
-    private function replaceLayoutDirectives(string $content): string
-    {
-        // A failed match run answers null; casting that to a string would blank the whole email.
-        return preg_replace_callback(
-            '/\{\{layout\s+([^}]*)\}\}/i',
-            function (array $matches): string {
-                $handle = '';
-
-                if (preg_match('/handle\s*=\s*"([^"]+)"/', $matches[1], $handleMatch)) {
-                    $handle = $handleMatch[1];
-                }
-
-                $label = $handle !== '' ? $handle : (string)__('layout block');
-
-                return $this->placeholder->render((string)__('%1 requires real data to render', $label));
-            },
-            $content
-        ) ?? $content;
     }
 
     /**

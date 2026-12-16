@@ -11,14 +11,15 @@ namespace Hryvinskyi\EmailTemplateEditor\Model;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface as Override;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
+use Hryvinskyi\EmailTemplateEditor\Api\DraftInPlaceWriterInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\DraftLastEditorInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateDraftSaverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
-use Hryvinskyi\EmailTemplateEditor\Model\Storage\PublicationScopeLockInterface;
-use Hryvinskyi\EmailTemplateEditor\Model\Storage\TransactionInterface;
+use Hryvinskyi\EmailTemplateEditor\Exception\DraftNotWritableException;
+use Hryvinskyi\EmailTemplateEditor\Model\Storage\ScopeLockingTransactionInterface;
 use Magento\Framework\Exception\NoSuchEntityException;
-use Magento\Framework\Stdlib\DateTime\DateTime;
 
-class TemplateDraftSaver implements TemplateDraftSaverInterface
+class TemplateDraftSaver implements TemplateDraftSaverInterface, DraftInPlaceWriterInterface
 {
     /**
      * Fields a draft takes over from the override it is forked from
@@ -37,16 +38,16 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
     /**
      * @param TemplateOverrideRepositoryInterface $overrideRepository
      * @param TemplateOverrideInterfaceFactory $overrideFactory
-     * @param DateTime $dateTime
-     * @param TransactionInterface $transaction
-     * @param PublicationScopeLockInterface $scopeLock
+     * @param LastEditorStampInterface $lastEditorStamp
+     * @param ScopeLockingTransactionInterface $scopeTransaction
+     * @param DraftLastEditorInterface $lastEditor
      */
     public function __construct(
         private readonly TemplateOverrideRepositoryInterface $overrideRepository,
         private readonly TemplateOverrideInterfaceFactory $overrideFactory,
-        private readonly DateTime $dateTime,
-        private readonly TransactionInterface $transaction,
-        private readonly PublicationScopeLockInterface $scopeLock
+        private readonly LastEditorStampInterface $lastEditorStamp,
+        private readonly ScopeLockingTransactionInterface $scopeTransaction,
+        private readonly DraftLastEditorInterface $lastEditor
     ) {
     }
 
@@ -56,7 +57,9 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
      * The template and store saved into, and those of the override the save starts from, are
      * locked before any row is read, as a publication locks them. A publication that commits
      * while the save waits is then read as published, so the save never writes back the status
-     * the row had before. The target store is locked first, the same order a live edit takes.
+     * the row had before. The two are taken in the scope lock's one order, whichever is saved
+     * into, so two saves between the same two store views in opposite directions cannot each
+     * hold the scope the other waits for.
      */
     public function save(
         string $templateIdentifier,
@@ -68,7 +71,7 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
         bool $publishIntent,
         ?array $author
     ): array {
-        return $this->transaction->run(function () use (
+        $work = fn (): array => $this->saveLocked(
             $templateIdentifier,
             $storeId,
             $templateContent,
@@ -77,24 +80,91 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
             $forceNew,
             $publishIntent,
             $author
-        ): array {
-            $this->scopeLock->lockScope($templateIdentifier, $storeId);
+        );
 
-            if ($entityId !== null && !$forceNew) {
-                $this->scopeLock->lockScopeOf($entityId);
+        return $entityId !== null && !$forceNew
+            ? $this->scopeTransaction->runOnScopeAndScopeOf($templateIdentifier, $storeId, $entityId, $work)
+            : $this->scopeTransaction->runOnScope($templateIdentifier, $storeId, $work);
+    }
+
+    /**
+     * @inheritDoc
+     *
+     * The template and store written into and the scope of the row are locked in the scope lock's one
+     * order, as a save of an open override locks them, and only then is the row read. A publication
+     * that commits while the write waits is then read as published, and the write is refused instead
+     * of reaching live content. An edit of the draft that commits while the write waits is read the same
+     * way, so a write that requires the author as last editor never overwrites it.
+     */
+    public function writeInto(
+        string $templateIdentifier,
+        int $storeId,
+        int $draftId,
+        string $templateContent,
+        array $fields,
+        ?array $author,
+        bool $onlyIfLastEditedByAuthor = false
+    ): int {
+        $work = function () use (
+            $templateIdentifier,
+            $storeId,
+            $draftId,
+            $templateContent,
+            $fields,
+            $author,
+            $onlyIfLastEditedByAuthor
+        ): int {
+            $draft = $this->namedDraft($templateIdentifier, $storeId, $draftId);
+
+            if ($onlyIfLastEditedByAuthor && !$this->lastEditor->isLastEditedBy($draft, $author)) {
+                throw new DraftNotWritableException(__(
+                    'Draft %1 was edited by someone else since it was read. Read the template again.',
+                    $draftId
+                ));
             }
 
-            return $this->saveLocked(
-                $templateIdentifier,
-                $storeId,
-                $templateContent,
-                $fields,
-                $entityId,
-                $forceNew,
-                $publishIntent,
-                $author
-            );
-        });
+            $draft->setTemplateContent($templateContent);
+            $this->applyFields($draft, $fields);
+            $this->stampAuthor($draft, $author, false);
+
+            return (int)$this->overrideRepository->save($draft)->getEntityId();
+        };
+
+        return $this->scopeTransaction->runOnScopeAndScopeOf($templateIdentifier, $storeId, $draftId, $work);
+    }
+
+    /**
+     * The row, when it is still a draft of the template in exactly that store view
+     *
+     * A draft of All Store Views is refused for a store view: a write into a named draft is a write
+     * into that row, and inheriting it would change what every other store view shows.
+     *
+     * @param string $templateIdentifier
+     * @param int $storeId
+     * @param int $draftId
+     * @return Override
+     * @throws DraftNotWritableException When the row is missing, or is no draft of that template and store view
+     */
+    private function namedDraft(string $templateIdentifier, int $storeId, int $draftId): Override
+    {
+        try {
+            $row = $this->overrideRepository->getById($draftId);
+        } catch (NoSuchEntityException) {
+            $row = null;
+        }
+
+        if ($row === null
+            || $row->getTemplateIdentifier() !== $templateIdentifier
+            || $row->getStoreId() !== $storeId
+            || $row->getStatus() !== Override::STATUS_DRAFT
+        ) {
+            throw new DraftNotWritableException(__(
+                'Draft %1 is no longer a draft of this template in this store view. Read the template again.',
+                $draftId
+            ));
+        }
+
+        return $row;
     }
 
     /**
@@ -107,7 +177,7 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
      * @param int|null $entityId
      * @param bool $forceNew
      * @param bool $publishIntent
-     * @param array{id:int,name:string}|null $author
+     * @param array{id:int|null,name:string}|null $author
      * @return array{entity_id:int,forked:bool}
      * @throws NoSuchEntityException
      */
@@ -262,25 +332,21 @@ class TemplateDraftSaver implements TemplateDraftSaverInterface
     }
 
     /**
-     * Record who created and who last edited the draft, and when
+     * Record who last edited the draft, and when; for a draft not stored yet, also who created it
      *
      * @param Override $draft
-     * @param array{id:int,name:string}|null $author
+     * @param array{id:int|null,name:string}|null $author
      * @param bool $isNew
      * @return void
      */
     private function stampAuthor(Override $draft, ?array $author, bool $isNew): void
     {
-        if ($author !== null) {
-            if ($isNew) {
-                $draft->setCreatedByUserId($author['id']);
-                $draft->setCreatedByUsername($author['name']);
-            }
+        if ($isNew) {
+            $this->lastEditorStamp->stampNew($draft, $author);
 
-            $draft->setLastEditedByUserId($author['id']);
-            $draft->setLastEditedByUsername($author['name']);
+            return;
         }
 
-        $draft->setLastEditedAt($this->dateTime->gmtDate('Y-m-d H:i:s'));
+        $this->lastEditorStamp->stamp($draft, $author);
     }
 }

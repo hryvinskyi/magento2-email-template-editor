@@ -15,12 +15,15 @@ use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Request\Http;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
-use Magento\Framework\Exception\CouldNotDeleteException;
-use Magento\Framework\Exception\CouldNotSaveException;
+use Magento\Framework\DB\Adapter\LockWaitException;
 use Psr\Log\LoggerInterface;
 
 /**
  * Runs an endpoint whose save or delete fails in the database, and reads its JSON answer
+ *
+ * The failure is the driver's own, as it reaches an endpoint from a lock or a transaction: a repository
+ * logs its failures and words them without the driver's text, but the lock and the commit around a
+ * write raise the driver's exception as it is, query and all.
  */
 trait AnswersFailedWrites
 {
@@ -87,20 +90,26 @@ trait AnswersFailedWrites
     /**
      * A save the database refused, carrying its own text
      *
-     * @return CouldNotSaveException
+     * @return LockWaitException
      */
-    private function failedSave(): CouldNotSaveException
+    private function failedSave(): LockWaitException
     {
-        return new CouldNotSaveException(__('Could not save: SQLSTATE[HY000]: General error'));
+        return new LockWaitException(
+            'SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction, '
+            . 'query was: UPDATE `hryvinskyi_email_template_override` SET `status` = ?'
+        );
     }
 
     /**
      * A delete the database refused, carrying its own text
      *
-     * @return CouldNotDeleteException
+     * @return LockWaitException
      */
-    private function failedDelete(): CouldNotDeleteException
+    private function failedDelete(): LockWaitException
     {
-        return new CouldNotDeleteException(__('Could not delete: SQLSTATE[HY000]: General error'));
+        return new LockWaitException(
+            'SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction, '
+            . 'query was: DELETE FROM `hryvinskyi_email_template_override` WHERE (entity_id = ?)'
+        );
     }
 }

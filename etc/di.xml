@@ -14,6 +14,8 @@
                 type="Hryvinskyi\EmailTemplateEditor\Model\Theme"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\Data\ThemeFactoryInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\Data\ThemeFactory"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\Data\ThemeSearchResultsInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\ThemeSearchResults"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplateOverride"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateVersionInterface"
@@ -36,8 +38,34 @@
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplatePublisher"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateDraftSaverInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplateDraftSaver"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\DraftInPlaceWriterInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\TemplateDraftSaver"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\DraftLastEditorInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\DraftLastEditor"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\VersionRestorerInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\VersionRestorer"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\DraftRenamerInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\DraftRenamer"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\OverrideSwitchInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\OverrideSwitch"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\DraftDuplicatorInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\DraftDuplicator"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateResetInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\TemplateReset"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\OverrideDeleterInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\OverrideDeleter"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\LastEditorStampInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\LastEditorStamp"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\PublicationSchedulerInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\PublicationScheduler"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\PublicationWindowGuardInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\PublicationWindowGuard"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\PublishedVersionRecorderInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\PublishedVersionRecorder"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\AuthoredPublisherInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\TemplatePublisher"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Author\AdminSessionAdministrator"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\EditorContentRendererInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\EditorContentRenderer"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\EmailStoreResolverInterface"
@@ -54,12 +82,18 @@
                 type="Hryvinskyi\EmailTemplateEditor\Model\Editor\EditorPublicationResolver"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Model\Storage\PublicationScopeLockInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\Storage\OverrideRowsScopeLock"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Storage\OverrideScopeReaderInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Storage\OverrideScopeReader"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Storage\ScopeLockingTransactionInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Storage\ScopeLockingTransaction"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\TemplateLoaderInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\TemplateLoader"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateCatalogueInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateCatalogue"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Api\DeclaredTemplatesInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Template\DeclaredTemplates"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Model\Template\DefaultTemplateReaderInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\Template\DefaultTemplateReader"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Model\Template\TemplateListLoaderInterface"
@@ -100,6 +134,10 @@
                 type="Hryvinskyi\EmailTemplateEditor\Model\Preview\TemplatePreviewFramer"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\PreviewPlaceholderInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewPlaceholder"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Preview\MockLayoutPlaceholdersInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Preview\MockLayoutPlaceholders"/>
+    <preference for="Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewThemeCssInterface"
+                type="Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewThemeCss"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\ConfiguredTemplateResolverInterface"
                 type="Hryvinskyi\EmailTemplateEditor\Model\Preview\ConfiguredTemplateResolver"/>
     <preference for="Hryvinskyi\EmailTemplateEditor\Api\Css\EmailStylesheetCollectorInterface"
@@ -211,6 +249,12 @@
     </type>
 
     <type name="Hryvinskyi\EmailTemplateEditor\Model\TemplateRenderer">
+        <arguments>
+            <argument name="logger" xsi:type="object">Hryvinskyi\EmailTemplateEditor\Logger\Logger</argument>
+        </arguments>
+    </type>
+
+    <type name="Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewThemeCss">
         <arguments>
             <argument name="logger" xsi:type="object">Hryvinskyi\EmailTemplateEditor\Logger\Logger</argument>
         </arguments>

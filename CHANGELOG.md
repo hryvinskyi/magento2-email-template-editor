@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-16
+
+### Added
+- Composer suggests `hryvinskyi/magento2-email-template-editor-mcp`, which lets MCP clients read templates, render previews and save drafts through `hryvinskyi/magento2-mcp-server`. It is not required.
+- `DeclaredTemplatesInterface::isDeclared()` tells whether a template identifier is one the editor lists, compared exactly, without building the template list.
+- `DraftInPlaceWriterInterface::writeInto()` writes an edit into one named draft, under the same transaction and locks as a draft save, and records the writer as its last editor. When the row is no longer a draft of that template in exactly that store view (it was published, scheduled or deleted, or it belongs to All Store Views), it refuses and stores nothing, instead of moving the edit into the store view's working draft. With its last argument `$onlyIfLastEditedByAuthor` true, it also refuses and stores nothing when the draft's last editor, read under the locks, is not the author given (the same admin id and the same name), so an edit someone else saved meanwhile is never overwritten.
+- `Exception\DraftNotWritableException` is what `DraftInPlaceWriterInterface::writeInto()` throws when it refuses a write: the row is no longer a draft of that template and store view, or someone other than the required author edited it last. A write that fails while it is stored, such as a lost database connection or a deadlock, is not a refusal: it still throws the repository's `CouldNotSaveException`, so a caller can tell the two apart.
+- `DraftLastEditorInterface::isLastEditedBy()` tells whether an author is the last editor a draft records: the same admin id (none included) and the same name; no author matches only a draft that records no last editor. `writeInto()` applies this rule under its locks, so a caller that chooses a draft by its last editor before writing asks the same rule and never disagrees with the write.
+
+- `DraftRenamerInterface::rename()` and `OverrideSwitchInterface::switchTo()` rename a draft and turn an override on or off. Each records its author as the row's last editor.
+- `OverrideDeleterInterface`, `TemplateResetInterface` and `DraftDuplicatorInterface` delete an override, reset a template to its default and copy a draft. Each runs in one transaction after locking the template and store view.
+- `Api\Data\ThemeSearchResultsInterface` types the items of `ThemeRepositoryInterface::getList()` as themes. The method's declared return type is unchanged.
+
+### Changed
+- Every write of an existing override row takes the publication scope lock, in one transaction, before it reads the row: renaming a draft, turning an override on or off, restoring a version from the history, scheduling a publication and changing a published override's window. An edit saved while one of them waited is no longer put back. Every writer locks a template and store view in one order, and a save between two store views locks them in one order whatever its direction, so two writers no longer deadlock. A write that waited for another administrator works on what that administrator committed while it waited: an autosave no longer lands in a draft that was just published, and a delete no longer removes an override that was published while it waited. A live edit from an All Store Views override into a store view locks the same scopes as an autosave of that override.
+- Reset to default removes every override of the template in that store view: drafts, scheduled overrides and every published one, dated or undated, switched on or off. It used to remove only the newest published override and the working draft.
+- Deleting an override from the sidebar or the draft list deletes it only while it is still in the status the editor showed: a draft published meanwhile is kept, and the administrator is asked to reload the template. The delete endpoint takes an optional `status` (draft, published or scheduled; draft when it is left out).
+- A copy of a draft is named with a translatable sentence (`%1 (copy)`, or `Draft (copy)` for an unnamed draft).
+- Renaming a draft and turning an override on or off record the signed-in administrator as the row's last editor, as every other edit does.
+- When storing or deleting a template override, a template version or a theme fails, the failure is written to the log with the original exception. The message an administrator or an API client reads says which operation failed and carries no database text, and the failure is logged once.
+- `TemplatePublisher` only publishes: scheduling, the publication window rules, the version record and the publication's author moved into services of their own. Its interface is unchanged.
+- `TemplateDraftSaver`, `TemplatePublisher`, `TemplateEditPublisher`, `VersionRestorer`, `TemplateOverrideRepository`, `TemplateVersionRepository`, `ThemeRepository`, `TemplateRenderer`, the `ConfigValueWriteStrategy` and `CustomVariableValueWriteStrategy` reference writers and the `SaveDraft`, `RenameDraft`, `ToggleActive`, `DeleteDraft`, `Reset`, `DuplicateDraft` and `Version\Restore` controllers take new constructor arguments. This matters only to code that builds them by hand or subclasses them.
+- `TemplateDraftSaverInterface::save()` takes an author with no admin id: an account that is no administrator, such as an integration, is recorded by name as the draft's creator and last editor, with no admin id. An administrator is still recorded by admin id and username.
+- The administrator who makes a change is read from the admin session in one place, `Model\Author\SignedInAdministratorInterface`, by every controller, the publication, the scheduler and the configuration and custom-variable writers. An account the session names without an id or a username is recorded as no author; a publication used to record it under admin id 0.
+- An edit published through `TemplateEditPublisherInterface::publishEdit()` is versioned and stamped as last edited under the author its caller passes. Its version used to be recorded under the administrator signed in, or under no author when nobody was. `publishEdit()` publishes through `Model\AuthoredPublisherInterface::publishAs()`, so a plugin on `TemplatePublisherInterface::publish()` does not see the publication of an edit. `publish()` itself still records the administrator signed in.
+- The unit-test configuration uses the PHPUnit 10.5 schema.
+
+### Fixed
+- In a preview with invented sample data, a `{{layout}}` directive in the previewed body is shown as a placeholder also when an underscore or a digit follows its name, when a parameter holds a closing brace, and when its handle holds another directive. Each of these used to run against stored records. The placeholder names the handle only when it is a plain layout handle. A body that cannot be searched for layout directives is not rendered. The subject, and a stored template the body includes, such as the store's email header, are rendered as they are stored.
+
 ## [1.6.0] - 2026-12-15
 
 ### Added

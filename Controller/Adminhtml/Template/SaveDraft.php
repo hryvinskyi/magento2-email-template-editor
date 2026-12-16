@@ -13,19 +13,17 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface as Overrid
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateDraftSaverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateEditPublisherInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
-use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\NamesTheSignedInAuthor;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindowInterface;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
-use Magento\Backend\Model\Auth\Session as AuthSession;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 
 class SaveDraft extends Action implements HttpPostActionInterface
 {
-    use NamesTheSignedInAuthor;
     use ReadsRequestParameters;
 
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
@@ -50,7 +48,7 @@ class SaveDraft extends Action implements HttpPostActionInterface
      * @param JsonFactory $resultJsonFactory
      * @param TemplateDraftSaverInterface $draftSaver
      * @param TemplateEditPublisherInterface $editPublisher
-     * @param AuthSession $authSession
+     * @param SignedInAdministratorInterface $administrator
      * @param FailureWordingInterface $failureWording
      * @param PublicationWindowInterface $window
      */
@@ -59,7 +57,7 @@ class SaveDraft extends Action implements HttpPostActionInterface
         private readonly JsonFactory $resultJsonFactory,
         private readonly TemplateDraftSaverInterface $draftSaver,
         private readonly TemplateEditPublisherInterface $editPublisher,
-        private readonly AuthSession $authSession,
+        private readonly SignedInAdministratorInterface $administrator,
         private readonly FailureWordingInterface $failureWording,
         private readonly PublicationWindowInterface $window
     ) {
@@ -109,7 +107,7 @@ class SaveDraft extends Action implements HttpPostActionInterface
                 $entityId !== null ? (int)$entityId : null,
                 (bool)$this->getRequest()->getParam('force_new', false),
                 $this->stringParam('intent') === 'publish',
-                $this->authorIn($this->authSession)
+                $this->administrator->current()
             );
 
             return $resultJson->setData([
@@ -149,7 +147,7 @@ class SaveDraft extends Action implements HttpPostActionInterface
             $entityId !== null ? (int)$entityId : null,
             (bool)$this->getRequest()->getParam('force_new', false),
             $this->optionalStringParam('version_comment'),
-            $this->authorIn($this->authSession)
+            $this->administrator->current()
         );
 
         return [

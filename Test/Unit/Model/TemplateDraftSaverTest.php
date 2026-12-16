@@ -12,14 +12,15 @@ namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface as Override;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
-use Hryvinskyi\EmailTemplateEditor\Model\Storage\PublicationScopeLockInterface;
-use Hryvinskyi\EmailTemplateEditor\Model\Storage\TransactionInterface;
+use Hryvinskyi\EmailTemplateEditor\Exception\DraftNotWritableException;
+use Hryvinskyi\EmailTemplateEditor\Model\DraftLastEditor;
+use Hryvinskyi\EmailTemplateEditor\Model\LastEditorStamp;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateDraftSaver;
-use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride as TemplateOverrideResource;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateOverride;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\RecordsLockedOverrideWrites;
+use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Exception\LocalizedException;
-use Magento\Framework\Model\Context;
-use Magento\Framework\Registry;
+use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\Stdlib\DateTime\DateTime;
 use PHPUnit\Framework\TestCase;
 
@@ -30,22 +31,24 @@ use PHPUnit\Framework\TestCase;
  */
 class TemplateDraftSaverTest extends TestCase
 {
+    use RecordsLockedOverrideWrites;
+
     private const TEMPLATE = 'design_email_footer_template';
     private const STORE = 4;
 
     /**
-     * Stored overrides by entity id
+     * Entity ids of the rows the repository saved, in order
      *
-     * @var array<int, Override>
+     * @var list<int>
      */
-    private array $rows = [];
+    private array $saved = [];
 
     /**
-     * What the save did, in order: its transaction, its locks and its reads of a stored row
+     * The failure the repository's save throws in place of storing the row, as it does when the database fails
      *
-     * @var string[]
+     * @var CouldNotSaveException|null
      */
-    private array $steps = [];
+    private ?CouldNotSaveException $saveFailure = null;
 
     /**
      * Saver under test
@@ -64,7 +67,8 @@ class TemplateDraftSaverTest extends TestCase
             function (int $id): Override {
                 $this->steps[] = 'read ' . $id;
 
-                return $this->rows[$id];
+                return $this->rows[$id]
+                    ?? throw new NoSuchEntityException(__('Template override with ID "%1" does not exist.', $id));
             }
         );
         $repository->method('getDraft')->willReturnCallback(
@@ -83,44 +87,32 @@ class TemplateDraftSaverTest extends TestCase
         );
         $repository->method('save')->willReturnCallback(
             function (Override $override): Override {
+                if ($this->saveFailure !== null) {
+                    throw $this->saveFailure;
+                }
                 self::assertInstanceOf(TemplateOverride::class, $override);
                 $id = $override->getEntityId() ?? (max([0, ...array_keys($this->rows)]) + 1);
                 $override->setData(Override::ENTITY_ID, $id);
                 $this->rows[$id] = $override;
+                $this->saved[] = $id;
 
                 return $override;
             }
         );
 
         $factory = $this->createMock(TemplateOverrideInterfaceFactory::class);
-        $factory->method('create')->willReturnCallback(fn (): Override => $this->newRow());
+        $factory->method('create')->willReturnCallback(fn (): Override => $this->newOverride());
 
         $dateTime = $this->createMock(DateTime::class);
         $dateTime->method('gmtDate')->willReturn('2026-10-13 10:00:00');
 
-        $transaction = $this->createMock(TransactionInterface::class);
-        $transaction->method('run')->willReturnCallback(
-            function (callable $work): mixed {
-                $this->steps[] = 'begin';
-                $result = $work();
-                $this->steps[] = 'commit';
-
-                return $result;
-            }
+        $this->saver = new TemplateDraftSaver(
+            $repository,
+            $factory,
+            new LastEditorStamp($dateTime),
+            $this->recordingScopeTransaction(),
+            new DraftLastEditor()
         );
-        $scopeLock = $this->createMock(PublicationScopeLockInterface::class);
-        $scopeLock->method('lockScope')->willReturnCallback(
-            function (string $identifier, int $storeId): void {
-                $this->steps[] = 'lock ' . $identifier . ' in ' . $storeId;
-            }
-        );
-        $scopeLock->method('lockScopeOf')->willReturnCallback(
-            function (int $overrideId): void {
-                $this->steps[] = 'lock scope of ' . $overrideId;
-            }
-        );
-
-        $this->saver = new TemplateDraftSaver($repository, $factory, $dateTime, $transaction, $scopeLock);
     }
 
     /**
@@ -233,7 +225,7 @@ class TemplateDraftSaverTest extends TestCase
         $this->saver->save(self::TEMPLATE, self::STORE, '<p>edit</p>', [], 5, false, false, null);
 
         self::assertSame(
-            ['begin', 'lock ' . self::TEMPLATE . ' in ' . self::STORE, 'lock scope of 5', 'read 5', 'commit'],
+            ['begin', 'lock ' . self::TEMPLATE . ' in ' . self::STORE . ' and the scope of 5', 'read 5', 'commit'],
             $this->steps
         );
     }
@@ -436,9 +428,278 @@ class TemplateDraftSaverTest extends TestCase
         );
 
         $draft = $this->rows[$result['entity_id']];
+        self::assertSame(1, $draft->getCreatedByUserId());
         self::assertSame('anna', $draft->getCreatedByUsername());
+        self::assertSame(2, $draft->getLastEditedByUserId());
         self::assertSame('ben', $draft->getLastEditedByUsername());
         self::assertSame('2026-10-13 10:00:00', $draft->getLastEditedAt());
+    }
+
+    /**
+     * An author who is no administrator, such as an integration, is recorded by name with no admin id
+     *
+     * @return void
+     */
+    public function testAnAuthorWithoutAnAdminIdIsRecordedByName(): void
+    {
+        $result = $this->saver->save(
+            self::TEMPLATE,
+            self::STORE,
+            '<p>a</p>',
+            [],
+            null,
+            false,
+            false,
+            ['id' => null, 'name' => 'Store Copywriter (integration)']
+        );
+
+        $draft = $this->rows[$result['entity_id']];
+        self::assertSame('Store Copywriter (integration)', $draft->getCreatedByUsername());
+        self::assertSame('Store Copywriter (integration)', $draft->getLastEditedByUsername());
+        self::assertNull($draft->getCreatedByUserId());
+        self::assertNull($draft->getLastEditedByUserId());
+    }
+
+    /**
+     * An edit forked into a working draft that already exists keeps that draft's own fields
+     *
+     * Only a draft the fork creates starts from the fields of the override the edit was aimed at;
+     * a working draft the administrator already shaped is not overwritten by them.
+     *
+     * @return void
+     */
+    public function testAnEditForkedIntoAnExistingWorkingDraftKeepsThatDraftsFields(): void
+    {
+        $this->stored(5, Override::STATUS_PUBLISHED, [
+            Override::TEMPLATE_SUBJECT => 'Published subject',
+            Override::CUSTOM_CSS => '.live{}',
+        ]);
+        $this->stored(9, Override::STATUS_DRAFT, [
+            Override::TEMPLATE_SUBJECT => 'Draft subject',
+            Override::CUSTOM_CSS => '.draft{}',
+        ]);
+
+        $this->saver->save(self::TEMPLATE, self::STORE, '<p>edit</p>', [], 5, false, false, null);
+
+        self::assertSame('Draft subject', $this->rows[9]->getTemplateSubject());
+        self::assertSame('.draft{}', $this->rows[9]->getCustomCss());
+    }
+
+    /**
+     * A write into a named draft changes that row only, and records the writer as its last editor
+     *
+     * The creator stays the account that made the draft; a field the write leaves out keeps its value.
+     *
+     * @return void
+     */
+    public function testAWriteIntoANamedDraftWritesThatRowAndRecordsItsLastEditor(): void
+    {
+        $this->stored(7, Override::STATUS_DRAFT, [
+            Override::TEMPLATE_CONTENT => '<p>old</p>',
+            Override::TAILWIND_CSS => '.kept{}',
+            Override::CREATED_BY_USER_ID => 1,
+            Override::CREATED_BY_USERNAME => 'anna',
+        ]);
+        $this->stored(9, Override::STATUS_DRAFT, [Override::TEMPLATE_CONTENT => '<p>working</p>']);
+
+        $id = $this->saver->writeInto(
+            self::TEMPLATE,
+            self::STORE,
+            7,
+            '<p>new</p>',
+            [Override::CUSTOM_CSS => '.mine{}'],
+            ['id' => null, 'name' => 'Store Copywriter (integration)']
+        );
+
+        self::assertSame(7, $id);
+        self::assertSame([7], $this->saved);
+        $draft = $this->rows[7];
+        self::assertSame('<p>new</p>', $draft->getTemplateContent());
+        self::assertSame('.mine{}', $draft->getCustomCss());
+        self::assertSame('.kept{}', $draft->getTailwindCss());
+        self::assertSame(1, $draft->getCreatedByUserId());
+        self::assertSame('anna', $draft->getCreatedByUsername());
+        self::assertNull($draft->getLastEditedByUserId());
+        self::assertSame('Store Copywriter (integration)', $draft->getLastEditedByUsername());
+        self::assertSame('2026-10-13 10:00:00', $draft->getLastEditedAt());
+    }
+
+    /**
+     * A write into a named draft locks the template's scope and the row's scope before it reads the row
+     *
+     * A publication of that draft may commit while the write waits. Reading the row only after both
+     * locks is what lets the write see it published and refuse, instead of writing into live content.
+     *
+     * @return void
+     */
+    public function testAWriteIntoANamedDraftLocksBeforeItReadsTheRow(): void
+    {
+        $this->stored(7, Override::STATUS_DRAFT, [Override::TEMPLATE_CONTENT => '<p>draft</p>']);
+
+        $this->saver->writeInto(self::TEMPLATE, self::STORE, 7, '<p>edit</p>', [], null);
+
+        self::assertSame(
+            ['begin', 'lock ' . self::TEMPLATE . ' in ' . self::STORE . ' and the scope of 7', 'read 7', 'commit'],
+            $this->steps
+        );
+    }
+
+    /**
+     * A write into a row that is no longer a draft of that template and store view writes nothing
+     *
+     * It neither changes the row nor forks the edit into the store view's working draft: the caller is
+     * told to read the template again.
+     *
+     * @dataProvider rowsThatAreNoLongerTheNamedDraft
+     *
+     * @param string|null $status Status of the row, or null when there is no row
+     * @param array<string, mixed> $scope
+     * @return void
+     */
+    public function testAWriteIntoARowThatIsNoLongerTheNamedDraftWritesNothing(?string $status, array $scope): void
+    {
+        if ($status !== null) {
+            $this->stored(7, $status, $scope + [Override::TEMPLATE_CONTENT => '<p>kept</p>']);
+        }
+        $this->stored(9, Override::STATUS_DRAFT, [Override::TEMPLATE_CONTENT => '<p>working</p>']);
+
+        try {
+            $this->saver->writeInto(self::TEMPLATE, self::STORE, 7, '<p>edit</p>', [], null);
+            self::fail('The write into a row that is no longer the named draft was accepted.');
+        } catch (LocalizedException $refusal) {
+            self::assertInstanceOf(DraftNotWritableException::class, $refusal);
+            self::assertSame(
+                'Draft 7 is no longer a draft of this template in this store view. Read the template again.',
+                $refusal->getMessage()
+            );
+        }
+
+        self::assertSame([], $this->saved);
+    }
+
+    /**
+     * @return array<string, array{string|null, array<string, mixed>}>
+     */
+    public static function rowsThatAreNoLongerTheNamedDraft(): array
+    {
+        return [
+            'published meanwhile' => [Override::STATUS_PUBLISHED, []],
+            'scheduled meanwhile' => [Override::STATUS_SCHEDULED, []],
+            'a draft of another template' => [
+                Override::STATUS_DRAFT,
+                [Override::TEMPLATE_IDENTIFIER => 'another_template'],
+            ],
+            'a draft of All Store Views' => [Override::STATUS_DRAFT, [Override::STORE_ID => 0]],
+            'deleted meanwhile' => [null, []],
+        ];
+    }
+
+    /**
+     * A write that requires the author to be the draft's last editor is made while they are
+     *
+     * A write without that requirement is made whoever edited the draft last, as the test of a write into a named
+     * draft shows. Which authors count as the last editor is the editor's published rule, and its cases are proven
+     * where that rule is written.
+     *
+     * @return void
+     */
+    public function testAWriteThatRequiresTheAuthorAsLastEditorIsMadeWhileTheyAre(): void
+    {
+        $this->stored(7, Override::STATUS_DRAFT, [
+            Override::TEMPLATE_CONTENT => '<p>old</p>',
+            Override::LAST_EDITED_BY_USER_ID => 3,
+            Override::LAST_EDITED_BY_USERNAME => 'jane.doe (client)',
+        ]);
+
+        $this->saver->writeInto(
+            self::TEMPLATE,
+            self::STORE,
+            7,
+            '<p>new</p>',
+            [],
+            ['id' => 3, 'name' => 'jane.doe (client)'],
+            true
+        );
+
+        self::assertSame([7], $this->saved);
+        self::assertSame('<p>new</p>', $this->rows[7]->getTemplateContent());
+    }
+
+    /**
+     * A write that requires the author to be the draft's last editor writes nothing once someone else edited it
+     *
+     * The last editor is read from the row under the locks, so an edit that commits while the write waits is seen and
+     * kept: the caller is told to read the template again. Here the same admin id saved the draft under another name.
+     *
+     * @return void
+     */
+    public function testAWriteThatRequiresTheAuthorAsLastEditorIsRefusedOnceSomeoneElseEditedTheDraft(): void
+    {
+        $this->stored(7, Override::STATUS_DRAFT, [
+            Override::TEMPLATE_CONTENT => '<p>theirs</p>',
+            Override::LAST_EDITED_BY_USER_ID => 3,
+            Override::LAST_EDITED_BY_USERNAME => 'jane.doe',
+        ]);
+
+        try {
+            $this->saver->writeInto(
+                self::TEMPLATE,
+                self::STORE,
+                7,
+                '<p>edit</p>',
+                [],
+                ['id' => 3, 'name' => 'jane.doe (client)'],
+                true
+            );
+            self::fail('The write into a draft someone else edited last was accepted.');
+        } catch (LocalizedException $refusal) {
+            self::assertInstanceOf(DraftNotWritableException::class, $refusal);
+            self::assertSame(
+                'Draft 7 was edited by someone else since it was read. Read the template again.',
+                $refusal->getMessage()
+            );
+        }
+
+        self::assertSame([], $this->saved);
+        self::assertSame('<p>theirs</p>', $this->rows[7]->getTemplateContent());
+        self::assertSame(
+            ['begin', 'lock ' . self::TEMPLATE . ' in ' . self::STORE . ' and the scope of 7', 'read 7'],
+            $this->steps
+        );
+    }
+
+    /**
+     * A write into a named draft that fails while it is stored reaches the caller as it failed, not as a refusal
+     *
+     * A refusal says the draft stopped being the caller's to write; a failed write (the database lost the connection or
+     * chose the transaction as a deadlock victim) says nothing about the draft, and a caller that set the draft aside
+     * for it would leave it behind for no reason.
+     *
+     * @return void
+     */
+    public function testAWriteIntoANamedDraftThatFailsReachesTheCallerAsItFailed(): void
+    {
+        $this->stored(7, Override::STATUS_DRAFT, [
+            Override::TEMPLATE_CONTENT => '<p>old</p>',
+            Override::LAST_EDITED_BY_USER_ID => 3,
+            Override::LAST_EDITED_BY_USERNAME => 'jane.doe (client)',
+        ]);
+        $this->saveFailure = new CouldNotSaveException(__('Could not save template override: %1', 'Deadlock found'));
+
+        try {
+            $this->saver->writeInto(
+                self::TEMPLATE,
+                self::STORE,
+                7,
+                '<p>new</p>',
+                [],
+                ['id' => 3, 'name' => 'jane.doe (client)'],
+                true
+            );
+            self::fail('The write that failed was reported as made.');
+        } catch (LocalizedException $failure) {
+            self::assertSame($this->saveFailure, $failure);
+        }
     }
 
     /**
@@ -451,28 +712,10 @@ class TemplateDraftSaverTest extends TestCase
      */
     private function stored(int $id, string $status, array $data): Override
     {
-        $row = $this->newRow();
-        $row->addData($data + [
-            Override::ENTITY_ID => $id,
+        return $this->storedOverride($id, $data + [
             Override::TEMPLATE_IDENTIFIER => self::TEMPLATE,
             Override::STORE_ID => self::STORE,
             Override::STATUS => $status,
         ]);
-        $this->rows[$id] = $row;
-
-        return $row;
-    }
-
-    /**
-     * A new instance of the module's override model
-     *
-     * @return TemplateOverride
-     */
-    private function newRow(): TemplateOverride
-    {
-        $resource = $this->createMock(TemplateOverrideResource::class);
-        $resource->method('getIdFieldName')->willReturn(Override::ENTITY_ID);
-
-        return new TemplateOverride($this->createMock(Context::class), $this->createMock(Registry::class), $resource);
     }
 }

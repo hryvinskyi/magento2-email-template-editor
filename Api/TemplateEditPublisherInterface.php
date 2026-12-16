@@ -15,7 +15,9 @@ use Magento\Framework\Exception\LocalizedException;
  * Stores the editor's content and publishes it as one change
  *
  * The content is stored the way a draft save stores it, then published, and the version that
- * records the publication is written from that same content, under the administrator signed in.
+ * records the publication is written from that same content, under the author the caller passes,
+ * who is also recorded as the override's last editor. Without an author the version records none,
+ * and the override keeps the last editor it has.
  * Either everything is written or nothing is: a publication that fails leaves the stored rows as
  * they were. Another save of the same row waits for this change to finish, so it can never put its
  * content into this change's version.

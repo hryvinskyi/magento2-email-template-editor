@@ -19,6 +19,7 @@ use Magento\Framework\Exception\CouldNotDeleteException;
 use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\Model\AbstractModel;
+use Psr\Log\LoggerInterface;
 
 class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
 {
@@ -42,12 +43,14 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
      * @param TemplateOverrideResource $resource
      * @param CollectionFactory $collectionFactory
      * @param PublicationWindowInterface $window
+     * @param LoggerInterface $logger
      */
     public function __construct(
         private readonly TemplateOverrideFactory $overrideFactory,
         private readonly TemplateOverrideResource $resource,
         private readonly CollectionFactory $collectionFactory,
-        private readonly PublicationWindowInterface $window
+        private readonly PublicationWindowInterface $window,
+        private readonly LoggerInterface $logger
     ) {
     }
 
@@ -76,7 +79,15 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
         try {
             $this->resource->save($model);
         } catch (\Exception $e) {
-            throw new CouldNotSaveException(__('Could not save template override: %1', $e->getMessage()), $e);
+            $this->logger->error('The email template override could not be saved.', [
+                'exception' => $e,
+                'entity_id' => $override->getEntityId(),
+            ]);
+
+            throw new CouldNotSaveException(
+                __('The email template override could not be saved. See the log for details.'),
+                $e
+            );
         }
 
         return $override;
@@ -92,7 +103,15 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
         try {
             $this->resource->delete($model);
         } catch (\Exception $e) {
-            throw new CouldNotDeleteException(__('Could not delete template override: %1', $e->getMessage()), $e);
+            $this->logger->error('The email template override could not be deleted.', [
+                'exception' => $e,
+                'entity_id' => $override->getEntityId(),
+            ]);
+
+            throw new CouldNotDeleteException(
+                __('The email template override could not be deleted. See the log for details.'),
+                $e
+            );
         }
 
         return true;
@@ -147,7 +166,6 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
         $collection->addFieldToFilter('template_identifier', $identifier);
         $collection->addFieldToFilter('store_id', (string)$storeId);
         $collection->addFieldToFilter('status', TemplateOverrideInterface::STATUS_DRAFT);
-//        $collection->setOrder('updated_at', 'DESC');
 
         return $this->overridesIn($collection);
     }
@@ -175,7 +193,6 @@ class TemplateOverrideRepository implements TemplateOverrideRepositoryInterface
         $collection->addFieldToFilter('template_identifier', $identifier);
         $collection->addFieldToFilter('store_id', (string)$storeId);
         $collection->addFieldToFilter('status', TemplateOverrideInterface::STATUS_PUBLISHED);
-//        $collection->setOrder('updated_at', 'DESC');
 
         return $this->overridesIn($collection);
     }

@@ -9,9 +9,10 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\OverrideSwitchInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
@@ -21,12 +22,8 @@ use Magento\Framework\Controller\Result\JsonFactory;
 /**
  * Switches an override on or off, to the state the request names
  *
- * The request carries the state it wants rather than asking for the stored one to be turned
- * around: the switch an administrator clicks can show a row that a publication has since
- * replaced, and turning the new row's state around would undo what they asked for.
- *
- * A request that names no state turns the stored state around: the client that sends it shows
- * no refusal, so refusing it would leave its switch dead without a word.
+ * A request that names no state asks for the stored state to be turned around: the client that sends it
+ * shows no refusal, so refusing it would leave its switch dead without a word.
  */
 class ToggleActive extends Action implements HttpPostActionInterface
 {
@@ -37,20 +34,22 @@ class ToggleActive extends Action implements HttpPostActionInterface
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
-     * @param TemplateOverrideRepositoryInterface $overrideRepository
+     * @param OverrideSwitchInterface $overrideSwitch
+     * @param SignedInAdministratorInterface $administrator
      * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplateOverrideRepositoryInterface $overrideRepository,
+        private readonly OverrideSwitchInterface $overrideSwitch,
+        private readonly SignedInAdministratorInterface $administrator,
         private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
 
     /**
-     * Put a template override in the requested state
+     * Put a template override in the requested state, in the name of the signed-in administrator
      *
      * @return Json
      */
@@ -77,10 +76,11 @@ class ToggleActive extends Action implements HttpPostActionInterface
                 ]);
             }
 
-            $override = $this->overrideRepository->getById($entityId);
-            $newState = $requested === null ? !$override->getIsActive() : (int)$requested === 1;
-            $override->setIsActive($newState);
-            $this->overrideRepository->save($override);
+            $newState = $this->overrideSwitch->switchTo(
+                $entityId,
+                $requested === null ? null : (int)$requested === 1,
+                $this->administrator->current()
+            );
 
             return $resultJson->setData([
                 'success' => true,

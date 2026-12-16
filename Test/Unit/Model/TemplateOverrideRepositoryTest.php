@@ -14,14 +14,21 @@ use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride as Templ
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride\Collection;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride\CollectionFactory;
 use Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindow;
+use Hryvinskyi\EmailTemplateEditor\Model\TemplateOverride;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateOverrideFactory;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateOverrideRepository;
+use Magento\Framework\Exception\CouldNotDeleteException;
+use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\MocksGeneratedFactories;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 
 class TemplateOverrideRepositoryTest extends TestCase
 {
+    use MocksGeneratedFactories;
+
     private const IDENTIFIER = 'sales_email_order_template';
     private const STORE_ID = 3;
 
@@ -46,6 +53,16 @@ class TemplateOverrideRepositoryTest extends TestCase
     private MockObject $collectionFactory;
 
     /**
+     * @var TemplateOverrideResource&MockObject
+     */
+    private TemplateOverrideResource&MockObject $resource;
+
+    /**
+     * @var LoggerInterface&MockObject
+     */
+    private LoggerInterface&MockObject $logger;
+
+    /**
      * @var TemplateOverrideRepository
      */
     private TemplateOverrideRepository $repository;
@@ -59,7 +76,7 @@ class TemplateOverrideRepositoryTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->collectionFactory = $this->mockFactory(CollectionFactory::class);
+        $this->collectionFactory = $this->generatedFactory(CollectionFactory::class);
 
         // The store view's clock reads NOW; the default scope's is a day behind it.
         $timezone = $this->createMock(TimezoneInterface::class);
@@ -69,12 +86,77 @@ class TemplateOverrideRepositoryTest extends TestCase
                 new \DateTime($scope === self::STORE_ID && $includeTime ? self::NOW : self::DEFAULT_SCOPE_NOW)
         );
 
+        $this->resource = $this->createMock(TemplateOverrideResource::class);
+        $this->logger = $this->createMock(LoggerInterface::class);
+
         $this->repository = new TemplateOverrideRepository(
-            $this->mockFactory(TemplateOverrideFactory::class),
-            $this->createMock(TemplateOverrideResource::class),
+            $this->generatedFactory(TemplateOverrideFactory::class),
+            $this->resource,
             $this->collectionFactory,
-            new PublicationWindow($timezone)
+            new PublicationWindow($timezone),
+            $this->logger
         );
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: class-string<\Throwable>, 2: string}>
+     */
+    public static function storageOperationProvider(): array
+    {
+        return [
+            'save' => [
+                'save',
+                CouldNotSaveException::class,
+                'The email template override could not be saved. See the log for details.',
+            ],
+            'delete' => [
+                'delete',
+                CouldNotDeleteException::class,
+                'The email template override could not be deleted. See the log for details.',
+            ],
+        ];
+    }
+
+    /**
+     * A storage failure is written to the log with the original exception, and the message a person
+     * reads names the failed operation without any text of that exception (the driver's text carries
+     * the SQL, table names and values)
+     *
+     * @dataProvider storageOperationProvider
+     * @param string $operation
+     * @param class-string<\Throwable> $thrownClass
+     * @param string $expectedMessage
+     * @return void
+     */
+    public function testAStorageFailureIsLoggedAndItsDriverTextNeverReachesThePerson(
+        string $operation,
+        string $thrownClass,
+        string $expectedMessage
+    ): void {
+        $driverFailure = new \RuntimeException(
+            'SQLSTATE[23000]: Integrity constraint violation: query was: UPDATE `hryvinskyi_email_template_override`'
+            . " SET `template_content` = 'secret value' WHERE entity_id = 17"
+        );
+        $this->resource->method($operation)->willThrowException($driverFailure);
+        $override = $this->createMock(TemplateOverride::class);
+        $override->method('getEntityId')->willReturn(17);
+
+        $this->logger->expects(self::once())->method('error')->with(
+            self::isType('string'),
+            self::callback(
+                static fn (array $context): bool => ($context['exception'] ?? null) === $driverFailure
+                    && ($context['entity_id'] ?? null) === 17
+            )
+        );
+
+        try {
+            $this->repository->{$operation}($override);
+            self::fail('The storage failure was swallowed.');
+        } catch (\Throwable $thrown) {
+            self::assertInstanceOf($thrownClass, $thrown);
+            self::assertSame($expectedMessage, $thrown->getMessage());
+            self::assertSame($driverFailure, $thrown->getPrevious());
+        }
     }
 
     /**
@@ -850,26 +932,5 @@ class TemplateOverrideRepositoryTest extends TestCase
         $row->method('getStatus')->willReturn($status);
 
         return $row;
-    }
-
-    /**
-     * Mock a DI-compiler-generated factory whether or not it has been generated yet
-     *
-     * The root package autoloads generated/code, so a factory that has already been compiled is a
-     * real class here and its create() must be stubbed with onlyMethods(); one that has not been
-     * compiled does not exist at all and only addMethods() can declare it. A clean recompile
-     * flips which case applies, so the branch is picked at runtime.
-     *
-     * @template T of object
-     * @param class-string<T> $factoryClass
-     * @return T&MockObject
-     */
-    private function mockFactory(string $factoryClass): MockObject
-    {
-        $builder = $this->getMockBuilder($factoryClass)->disableOriginalConstructor();
-
-        return method_exists($factoryClass, 'create')
-            ? $builder->onlyMethods(['create'])->getMock()
-            : $builder->addMethods(['create'])->getMock();
     }
 }

@@ -16,7 +16,7 @@ use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
-use Magento\Framework\Exception\CouldNotSaveException;
+use Magento\Framework\DB\Adapter\LockWaitException;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
@@ -45,7 +45,9 @@ class PublishTest extends TestCase
     {
         $publisher = $this->createMock(TemplatePublisherInterface::class);
         $publisher->method('publish')->willThrowException(
-            new CouldNotSaveException(__('Could not save template version: SQLSTATE[HY000]'))
+            new LockWaitException(
+                'SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'
+            )
         );
 
         self::assertSame(

@@ -109,9 +109,10 @@ class SaveValue extends Action implements HttpPostActionInterface
                 ),
             ]);
         } catch (LocalizedException $exception) {
-            // Every refusal the writer makes arrives here, the missing-permission one included: it
-            // is worded to name what was missing, so it is passed on unchanged. A write the
-            // database refused arrives here too, and is logged behind a plain message.
+            // The writer's own refusals arrive here, the missing-permission one included, and each is
+            // shown as it is. A file-system refusal, which names the server's directories, is replaced
+            // with the plain sentence. Any other failure is no LocalizedException: the Throwable branch
+            // below logs it and answers with a plain message.
             return $resultJson->setData([
                 'success' => false,
                 'message' => $this->failureWording->explain(

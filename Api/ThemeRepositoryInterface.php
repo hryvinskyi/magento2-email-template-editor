@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Api;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\ThemeInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\Data\ThemeSearchResultsInterface;
 use Magento\Framework\Api\SearchCriteriaInterface;
 use Magento\Framework\Api\SearchResultsInterface;
 use Magento\Framework\Exception\CouldNotDeleteException;
@@ -49,7 +50,7 @@ interface ThemeRepositoryInterface
      * Retrieve themes matching the specified search criteria
      *
      * @param SearchCriteriaInterface $searchCriteria
-     * @return SearchResultsInterface
+     * @return ThemeSearchResultsInterface
      */
     public function getList(SearchCriteriaInterface $searchCriteria): SearchResultsInterface;
 

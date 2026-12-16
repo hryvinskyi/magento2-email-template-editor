@@ -16,12 +16,15 @@ use Magento\Email\Model\BackendTemplateFactory;
 use Magento\Email\Model\ResourceModel\Template\CollectionFactory;
 use Magento\Store\Api\WebsiteRepositoryInterface;
 use Magento\Store\Model\StoreManagerInterface;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\MocksGeneratedFactories;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
 class LegacyTemplateRepositoryTest extends TestCase
 {
+    use MocksGeneratedFactories;
+
     /**
      * @var MockObject
      */
@@ -34,10 +37,10 @@ class LegacyTemplateRepositoryTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->collectionFactory = $this->mockFactory(CollectionFactory::class);
+        $this->collectionFactory = $this->generatedFactory(CollectionFactory::class);
 
         $this->repository = new LegacyTemplateRepository(
-            $this->mockFactory(BackendTemplateFactory::class),
+            $this->generatedFactory(BackendTemplateFactory::class),
             $this->collectionFactory,
             $this->createMock(WebsiteRepositoryInterface::class),
             $this->createMock(StoreManagerInterface::class),
@@ -112,26 +115,5 @@ class LegacyTemplateRepositoryTest extends TestCase
         $template->expects(self::never())->method('getSystemConfigPathsWhereCurrentlyUsed');
 
         self::assertSame([], $this->repository->getScopeBindingsForTemplate($template));
-    }
-
-    /**
-     * Mock a DI-compiler-generated factory whether or not it has been generated yet
-     *
-     * The root package autoloads generated/code, so a factory that has already been compiled is a
-     * real class here and its create() must be stubbed with onlyMethods(); one that has not been
-     * compiled does not exist at all and only addMethods() can declare it. A clean recompile
-     * flips which case applies, so the branch is picked at runtime.
-     *
-     * @template T of object
-     * @param class-string<T> $factoryClass
-     * @return T&MockObject
-     */
-    private function mockFactory(string $factoryClass): MockObject
-    {
-        $builder = $this->getMockBuilder($factoryClass)->disableOriginalConstructor();
-
-        return method_exists($factoryClass, 'create')
-            ? $builder->onlyMethods(['create'])->getMock()
-            : $builder->addMethods(['create'])->getMock();
     }
 }

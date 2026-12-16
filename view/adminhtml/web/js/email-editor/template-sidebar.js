@@ -677,6 +677,9 @@ define([
         /**
          * Delete an override entry after user confirmation.
          *
+         * The request names the status the row shows, and the server deletes the override only while it is
+         * still in that status: a draft published since the list was loaded is refused, not deleted live.
+         *
          * @param {Object} overrideData
          */
         deleteOverride: function (overrideData) {
@@ -690,7 +693,8 @@ define([
                 type: 'danger',
                 onConfirm: function () {
                     self._ajax(self.urls.deleteDraft, 'POST', {
-                        entity_id: overrideData.entity_id
+                        entity_id: overrideData.entity_id,
+                        status: overrideData.status
                     }).done(function (res) {
                         if (res && res.success === false) {
                             failureReporter.report(

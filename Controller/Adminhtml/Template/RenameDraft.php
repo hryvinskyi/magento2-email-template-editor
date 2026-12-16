@@ -9,9 +9,10 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\DraftRenamerInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
 use Magento\Framework\App\Action\HttpPostActionInterface;
@@ -27,20 +28,22 @@ class RenameDraft extends Action implements HttpPostActionInterface
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
-     * @param TemplateOverrideRepositoryInterface $overrideRepository
+     * @param DraftRenamerInterface $draftRenamer
+     * @param SignedInAdministratorInterface $administrator
      * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplateOverrideRepositoryInterface $overrideRepository,
+        private readonly DraftRenamerInterface $draftRenamer,
+        private readonly SignedInAdministratorInterface $administrator,
         private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
 
     /**
-     * Rename a draft by entity ID
+     * Rename a draft by entity ID, in the name of the signed-in administrator
      *
      * @return Json
      */
@@ -48,7 +51,6 @@ class RenameDraft extends Action implements HttpPostActionInterface
     {
         $resultJson = $this->resultJsonFactory->create();
         $entityId = $this->intParam('entity_id');
-        $draftName = $this->stringParam('draft_name');
 
         if ($entityId === 0) {
             return $resultJson->setData([
@@ -57,17 +59,12 @@ class RenameDraft extends Action implements HttpPostActionInterface
             ]);
         }
 
-        if ($draftName === '') {
-            return $resultJson->setData([
-                'success' => false,
-                'message' => (string)__('Draft name is required.'),
-            ]);
-        }
-
         try {
-            $override = $this->overrideRepository->getById($entityId);
-            $override->setDraftName($draftName);
-            $this->overrideRepository->save($override);
+            $this->draftRenamer->rename(
+                $entityId,
+                $this->stringParam('draft_name'),
+                $this->administrator->current()
+            );
 
             return $resultJson->setData([
                 'success' => true,

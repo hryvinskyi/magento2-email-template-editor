@@ -35,7 +35,10 @@ interface TemplateDraftSaverInterface
      * @param int|null $entityId Override the editor has open; null saves into the working draft
      * @param bool $forceNew Whether to start a new draft rather than reuse the working one
      * @param bool $publishIntent Whether the save is the first step of publishing the override it names
-     * @param array{id:int,name:string}|null $author Administrator making the change
+     * @param array{id:int|null,name:string}|null $author Account making the change, recorded as the
+     *        draft's creator when the save creates it and as its last editor every time: an
+     *        administrator by their admin id and username, an account that is no administrator
+     *        (an integration) by its name with id null; null records no author
      * @return array{entity_id:int,forked:bool} The written override ID and whether the save was
      *         redirected from the named override to the working draft
      * @throws LocalizedException When the named override is unavailable for the template or store,

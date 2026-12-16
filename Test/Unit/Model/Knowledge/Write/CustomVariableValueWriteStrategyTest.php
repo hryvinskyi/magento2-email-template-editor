@@ -11,11 +11,11 @@ namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model\Knowledge\Write;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\OriginInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\VariableKnowledgeInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\DirectiveReference;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\Origin;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\VariableKnowledge;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Write\CustomVariableValueWriteStrategy;
-use Magento\Backend\Model\Auth\Session as AuthSession;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Phrase;
 use Magento\Framework\Validation\ValidationException;
@@ -39,7 +39,7 @@ class CustomVariableValueWriteStrategyTest extends TestCase
 
     private VariableFactory&MockObject $variableFactory;
 
-    private AuthSession&MockObject $authSession;
+    private SignedInAdministratorInterface&MockObject $administrator;
 
     private LoggerInterface&MockObject $logger;
 
@@ -51,11 +51,7 @@ class CustomVariableValueWriteStrategyTest extends TestCase
         $this->variableFactory = $this->createMock(VariableFactory::class);
         $this->logger = $this->createMock(LoggerInterface::class);
 
-        $this->authSession = $this->getMockBuilder(AuthSession::class)
-            ->disableOriginalConstructor()
-            ->addMethods(['getUser'])
-            ->getMock();
-        $this->authSession->method('getUser')->willReturn(null);
+        $this->administrator = $this->createMock(SignedInAdministratorInterface::class);
     }
 
     public function testItClaimsCustomVariableOriginsOnly(): void
@@ -244,8 +240,10 @@ class CustomVariableValueWriteStrategyTest extends TestCase
             'html_value' => '<b>Free delivery</b>',
         ]);
         $this->variableFactory->method('create')->willReturn($variable);
+        $this->administrator->method('current')->willReturn(['id' => 7, 'name' => 'olena']);
 
-        $this->logger->expects(self::once())->method('info')->with(self::stringContains(self::CODE));
+        $this->logger->expects(self::once())->method('info')
+            ->with(self::logicalAnd(self::stringContains(self::CODE), self::stringContains('by admin user 7.')));
 
         $this->strategy()->write($this->entry(), self::STORE_ID, '<b>More</b>');
     }
@@ -259,7 +257,7 @@ class CustomVariableValueWriteStrategyTest extends TestCase
     {
         return new CustomVariableValueWriteStrategy(
             $this->variableFactory,
-            $this->authSession,
+            $this->administrator,
             $this->logger
         );
     }

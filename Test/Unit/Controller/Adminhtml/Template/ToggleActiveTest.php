@@ -9,163 +9,103 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
-use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording;
+use Hryvinskyi\EmailTemplateEditor\Api\OverrideSwitchInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template\ToggleActive;
-use Magento\Backend\App\Action\Context;
-use Magento\Framework\App\RequestInterface;
-use Magento\Framework\Controller\Result\Json;
-use Magento\Framework\Controller\Result\JsonFactory;
-use Magento\Framework\Exception\CouldNotSaveException;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\AnswersFailedWrites;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Psr\Log\LoggerInterface;
 
 /**
- * Switching an override on or off puts it in the state the administrator asked for
- *
- * The switch the editor shows can be out of date with the row it acts on - a publication replaces
- * the row behind it - so the request names the state it wants. Turning the stored state around
- * instead would switch a row off when the administrator asked for it to be on.
+ * The switch the editor sends reaches the override in the state it names, in the name of the signed-in administrator,
+ * and the answer reports the state the override was stored in
  */
 class ToggleActiveTest extends TestCase
 {
-    /**
-     * Answer sent back to the editor
-     *
-     * @var mixed
-     */
-    private mixed $payload = null;
+    use AnswersFailedWrites;
+
+    private const AUTHOR = ['id' => 7, 'name' => 'olena'];
 
     /**
-     * What saving the override fails with, when it fails
-     *
-     * @var \Exception|null
-     */
-    private ?\Exception $failure = null;
-
-    /**
-     * States the override was saved with
-     *
-     * @var bool[]
-     */
-    private array $saved = [];
-
-    /**
-     * @return array<string, array{0: bool, 1: string}>
+     * @return array<string, array{0: array<string, string>, 1: bool|null, 2: bool, 3: string}>
      */
     public static function requestedStates(): array
     {
         return [
-            'an override already off is asked to be off' => [false, '0'],
-            'an override already on is asked to be on' => [true, '1'],
+            'off' => [['entity_id' => '22', 'is_active' => '0'], false, false, 'Override disabled.'],
+            'on' => [['entity_id' => '22', 'is_active' => '1'], true, true, 'Override enabled.'],
+            'no state named, so the stored one is turned around' => [
+                ['entity_id' => '22'], null, true, 'Override enabled.',
+            ],
         ];
     }
 
-    #[DataProvider('requestedStates')]
-    public function testTheOverrideEndsInTheRequestedStateWhateverItWasBefore(bool $stored, string $requested): void
-    {
-        $this->execute(['entity_id' => '22', 'is_active' => $requested], $stored);
-
-        self::assertSame([$requested === '1'], $this->saved);
-        self::assertIsArray($this->payload);
-        self::assertSame(['success' => true, 'is_active' => $requested === '1'], array_slice($this->payload, 0, 2));
-    }
-
     /**
-     * A request that names no state turns the stored one around
-     *
-     * The client that sends it shows no refusal from its switch, so refusing it would leave the
-     * switch dead without a word.
-     *
+     * @param array<string, string> $params
+     * @param bool|null $requested
+     * @param bool $stored The state the switch stores the override in
+     * @param string $message
      * @return void
      */
-    public function testARequestThatDoesNotNameTheStateTurnsTheStoredOneAround(): void
-    {
-        $this->execute(['entity_id' => '22'], true);
+    #[DataProvider('requestedStates')]
+    public function testTheOverrideIsSwitchedToTheStateTheRequestNames(
+        array $params,
+        ?bool $requested,
+        bool $stored,
+        string $message
+    ): void {
+        $switch = $this->createMock(OverrideSwitchInterface::class);
+        $switch->expects(self::once())->method('switchTo')->with(22, $requested, self::AUTHOR)->willReturn($stored);
 
-        self::assertSame([false], $this->saved);
+        $this->toggle($params, $switch);
+
+        self::assertSame(['success' => true, 'is_active' => $stored, 'message' => $message], $this->answer);
     }
 
     public function testARequestNamingAStateThatIsNeitherOnNorOffChangesNothing(): void
     {
-        $this->execute(['entity_id' => '22', 'is_active' => 'yes'], true);
+        $switch = $this->createMock(OverrideSwitchInterface::class);
+        $switch->expects(self::never())->method('switchTo');
 
-        self::assertSame([], $this->saved);
-        self::assertIsArray($this->payload);
-        self::assertFalse($this->payload['success']);
+        $this->toggle(['entity_id' => '22', 'is_active' => 'yes'], $switch);
+
+        self::assertSame(
+            ['success' => false, 'message' => 'Say whether the override should be switched on or off.'],
+            $this->answer
+        );
     }
 
     public function testAFailedSaveIsReportedWithoutItsDatabaseText(): void
     {
-        $this->failure = new CouldNotSaveException(__('Could not save template override: SQLSTATE[HY000]'));
+        $switch = $this->createMock(OverrideSwitchInterface::class);
+        $switch->method('switchTo')->willThrowException($this->failedSave());
 
-        $this->execute(['entity_id' => '22', 'is_active' => '1'], false);
+        $this->toggle(['entity_id' => '22', 'is_active' => '1'], $switch);
 
         self::assertSame([
             'success' => false,
             'message' => 'The override could not be switched on or off. See the log for details.',
-        ], $this->payload);
+        ], $this->answer);
     }
 
     /**
-     * Run the controller over one stored override
+     * Run the controller, signed in as administrator 7
      *
      * @param array<string, string> $params
-     * @param bool $stored
+     * @param OverrideSwitchInterface $switch
      * @return void
      */
-    private function execute(array $params, bool $stored): void
+    private function toggle(array $params, OverrideSwitchInterface $switch): void
     {
-        $request = $this->createMock(RequestInterface::class);
-        $request->method('getParam')->willReturnCallback(
-            static fn (string $key, mixed $default = null): mixed => $params[$key] ?? $default
-        );
+        $session = $this->createMock(SignedInAdministratorInterface::class);
+        $session->method('current')->willReturn(['id' => 7, 'name' => 'olena']);
 
-        $context = $this->createMock(Context::class);
-        $context->method('getRequest')->willReturn($request);
-
-        $json = $this->createMock(Json::class);
-        $json->method('setData')->willReturnCallback(
-            function (mixed $data) use ($json): Json {
-                $this->payload = $data;
-
-                return $json;
-            }
-        );
-        $jsonFactory = $this->createMock(JsonFactory::class);
-        $jsonFactory->method('create')->willReturn($json);
-
-        $state = $stored;
-        $override = $this->createMock(TemplateOverrideInterface::class);
-        $override->method('getIsActive')->willReturnCallback(static function () use (&$state): bool {
-            return $state;
-        });
-        $override->method('setIsActive')->willReturnCallback(
-            static function (bool $active) use (&$state, $override): TemplateOverrideInterface {
-                $state = $active;
-
-                return $override;
-            }
-        );
-
-        $repository = $this->createMock(TemplateOverrideRepositoryInterface::class);
-        $repository->method('getById')->with(22)->willReturn($override);
-        $repository->method('save')->willReturnCallback(
-            function (TemplateOverrideInterface $saved) use (&$state): TemplateOverrideInterface {
-                if ($this->failure !== null) {
-                    throw $this->failure;
-                }
-
-                $this->saved[] = $state;
-
-                return $saved;
-            }
-        );
-
-        $wording = new FailureWording($this->createMock(LoggerInterface::class));
-
-        (new ToggleActive($context, $jsonFactory, $repository, $wording))->execute();
+        (new ToggleActive(
+            $this->contextWith($params),
+            $this->answeringJson(),
+            $switch,
+            $session,
+            $this->wording()
+        ))->execute();
     }
 }

@@ -11,13 +11,13 @@ namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model\Knowledge\Write;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\OriginInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\VariableKnowledgeInterface;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\ConfigPathReadability;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\ConfigPathWritability;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\DirectiveReference;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\Origin;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Data\VariableKnowledge;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Write\ConfigValueWriteStrategy;
-use Magento\Backend\Model\Auth\Session as AuthSession;
 use Magento\Config\Model\Config\Backend\Encrypted;
 use Magento\Config\Model\Config\Structure;
 use Magento\Config\Model\Config\Structure\Element\Field;
@@ -94,9 +94,9 @@ class ConfigValueWriteStrategyTest extends TestCase
     private MockObject $cacheTypeList;
 
     /**
-     * @var AuthSession&MockObject
+     * @var SignedInAdministratorInterface&MockObject
      */
-    private MockObject $authSession;
+    private MockObject $administrator;
 
     /**
      * @var LoggerInterface&MockObject
@@ -129,11 +129,7 @@ class ConfigValueWriteStrategyTest extends TestCase
         $this->logger = $this->createMock(LoggerInterface::class);
         $this->messageManager = $this->createMock(MessageManagerInterface::class);
 
-        $this->authSession = $this->getMockBuilder(AuthSession::class)
-            ->disableOriginalConstructor()
-            ->addMethods(['getUser'])
-            ->getMock();
-        $this->authSession->method('getUser')->willReturn(null);
+        $this->administrator = $this->createMock(SignedInAdministratorInterface::class);
     }
 
     public function testItClaimsConfigurationOriginsOnly(): void
@@ -217,10 +213,11 @@ class ConfigValueWriteStrategyTest extends TestCase
         $this->structureAnswers([self::NAME_PATH => $this->field(['label' => 'Store Name', 'store' => true])]);
         $this->preparedValueFactory->method('create')
             ->willReturn($this->preparedValue(self::NAME_PATH, 'Acme Ltd'));
+        $this->administrator->method('current')->willReturn(['id' => 7, 'name' => 'olena']);
 
         $this->logger->expects(self::once())
             ->method('info')
-            ->with(self::stringContains(self::NAME_PATH));
+            ->with(self::logicalAnd(self::stringContains(self::NAME_PATH), self::stringContains('by admin user 7.')));
 
         $this->strategy()->write($this->entry(self::NAME_PATH), self::STORE_ID, 'Acme Ltd');
     }
@@ -631,7 +628,7 @@ class ConfigValueWriteStrategyTest extends TestCase
             $this->preparedValueFactory,
             $this->configResource,
             $this->cacheTypeList,
-            $this->authSession,
+            $this->administrator,
             $this->logger,
             $this->messageManager
         );

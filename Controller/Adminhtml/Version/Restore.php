@@ -11,18 +11,16 @@ namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Version;
 
 use Hryvinskyi\EmailTemplateEditor\Api\VersionRestorerInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
-use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\NamesTheSignedInAuthor;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
-use Magento\Backend\Model\Auth\Session as AuthSession;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 
 class Restore extends Action implements HttpPostActionInterface
 {
-    use NamesTheSignedInAuthor;
     use ReadsRequestParameters;
 
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::history';
@@ -31,14 +29,14 @@ class Restore extends Action implements HttpPostActionInterface
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
      * @param VersionRestorerInterface $versionRestorer
-     * @param AuthSession $authSession
+     * @param SignedInAdministratorInterface $administrator
      * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
         private readonly VersionRestorerInterface $versionRestorer,
-        private readonly AuthSession $authSession,
+        private readonly SignedInAdministratorInterface $administrator,
         private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
@@ -62,7 +60,7 @@ class Restore extends Action implements HttpPostActionInterface
         }
 
         try {
-            $restored = $this->versionRestorer->restore($versionId, $this->authorIn($this->authSession));
+            $restored = $this->versionRestorer->restore($versionId, $this->administrator->current());
 
             return $resultJson->setData([
                 'success' => true,

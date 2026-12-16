@@ -9,7 +9,8 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\OverrideDeleterInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
@@ -18,6 +19,11 @@ use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 
+/**
+ * Deletes the override the editor names, or the working draft of the template and store view it names
+ *
+ * A request naming an override says the status the editor showed it in; one that names none deletes a draft.
+ */
 class DeleteDraft extends Action implements HttpPostActionInterface
 {
     use ReadsRequestParameters;
@@ -25,22 +31,31 @@ class DeleteDraft extends Action implements HttpPostActionInterface
     public const ADMIN_RESOURCE = 'Hryvinskyi_EmailTemplateEditor::editor';
 
     /**
+     * The statuses an override can be in
+     */
+    private const STATUSES = [
+        TemplateOverrideInterface::STATUS_DRAFT,
+        TemplateOverrideInterface::STATUS_PUBLISHED,
+        TemplateOverrideInterface::STATUS_SCHEDULED,
+    ];
+
+    /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
-     * @param TemplateOverrideRepositoryInterface $overrideRepository
+     * @param OverrideDeleterInterface $overrideDeleter
      * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplateOverrideRepositoryInterface $overrideRepository,
+        private readonly OverrideDeleterInterface $overrideDeleter,
         private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
 
     /**
-     * Delete a draft template override
+     * Delete an override, or the working draft of a template and store view
      *
      * @return Json
      */
@@ -51,32 +66,35 @@ class DeleteDraft extends Action implements HttpPostActionInterface
         try {
             $entityId = $this->intParam('entity_id');
             $templateIdentifier = $this->stringParam('template_identifier');
-            $storeId = $this->intParam('store_id');
 
             if ($entityId > 0) {
-                $draft = $this->overrideRepository->getById($entityId);
-            } elseif ($templateIdentifier !== '') {
-                $draft = $this->overrideRepository->getDraft($templateIdentifier, $storeId);
-            } else {
+                $status = $this->stringParam('status', TemplateOverrideInterface::STATUS_DRAFT);
+
+                if (!in_array($status, self::STATUSES, true)) {
+                    return $resultJson->setData([
+                        'success' => false,
+                        'message' => (string)__(
+                            'An override cannot be "%1". Reload the template and try again.',
+                            $status
+                        ),
+                    ]);
+                }
+
+                $this->overrideDeleter->delete($entityId, $status);
+
+                return $this->deleted($resultJson);
+            }
+
+            if ($templateIdentifier === '') {
                 return $resultJson->setData([
                     'success' => false,
                     'message' => (string)__('Entity ID or template identifier is required.'),
                 ]);
             }
 
-            if ($draft === null) {
-                return $resultJson->setData([
-                    'success' => false,
-                    'message' => (string)__('No draft found.'),
-                ]);
-            }
+            $this->overrideDeleter->deleteWorkingDraft($templateIdentifier, $this->intParam('store_id'));
 
-            $this->overrideRepository->delete($draft);
-
-            return $resultJson->setData([
-                'success' => true,
-                'message' => (string)__('Draft deleted successfully.'),
-            ]);
+            return $this->deleted($resultJson);
         } catch (\Exception $e) {
             return $resultJson->setData([
                 'success' => false,
@@ -86,5 +104,19 @@ class DeleteDraft extends Action implements HttpPostActionInterface
                 ),
             ]);
         }
+    }
+
+    /**
+     * The answer to a delete that went through
+     *
+     * @param Json $resultJson
+     * @return Json
+     */
+    private function deleted(Json $resultJson): Json
+    {
+        return $resultJson->setData([
+            'success' => true,
+            'message' => (string)__('Draft deleted successfully.'),
+        ]);
     }
 }

@@ -16,6 +16,8 @@ use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateVersion\Collectio
 use Magento\Framework\Exception\CouldNotDeleteException;
 use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Framework\Model\AbstractModel;
+use Psr\Log\LoggerInterface;
 
 class TemplateVersionRepository implements TemplateVersionRepositoryInterface
 {
@@ -23,11 +25,13 @@ class TemplateVersionRepository implements TemplateVersionRepositoryInterface
      * @param TemplateVersionFactory $versionFactory
      * @param TemplateVersionResource $resource
      * @param CollectionFactory $collectionFactory
+     * @param LoggerInterface $logger
      */
     public function __construct(
         private readonly TemplateVersionFactory $versionFactory,
         private readonly TemplateVersionResource $resource,
-        private readonly CollectionFactory $collectionFactory
+        private readonly CollectionFactory $collectionFactory,
+        private readonly LoggerInterface $logger
     ) {
     }
 
@@ -51,10 +55,20 @@ class TemplateVersionRepository implements TemplateVersionRepositoryInterface
      */
     public function save(TemplateVersionInterface $version): TemplateVersionInterface
     {
+        $model = $this->storedModel($version);
+
         try {
-            $this->resource->save($version);
+            $this->resource->save($model);
         } catch (\Exception $e) {
-            throw new CouldNotSaveException(__('Could not save template version: %1', $e->getMessage()), $e);
+            $this->logger->error('The email template version could not be saved.', [
+                'exception' => $e,
+                'version_id' => $version->getVersionId(),
+            ]);
+
+            throw new CouldNotSaveException(
+                __('The email template version could not be saved. See the log for details.'),
+                $e
+            );
         }
 
         return $version;
@@ -65,10 +79,20 @@ class TemplateVersionRepository implements TemplateVersionRepositoryInterface
      */
     public function delete(TemplateVersionInterface $version): bool
     {
+        $model = $this->storedModel($version);
+
         try {
-            $this->resource->delete($version);
+            $this->resource->delete($model);
         } catch (\Exception $e) {
-            throw new CouldNotDeleteException(__('Could not delete template version: %1', $e->getMessage()), $e);
+            $this->logger->error('The email template version could not be deleted.', [
+                'exception' => $e,
+                'version_id' => $version->getVersionId(),
+            ]);
+
+            throw new CouldNotDeleteException(
+                __('The email template version could not be deleted. See the log for details.'),
+                $e
+            );
         }
 
         return true;
@@ -81,11 +105,14 @@ class TemplateVersionRepository implements TemplateVersionRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter('template_identifier', $identifier);
-        $collection->addFieldToFilter('store_id', $storeId);
+        $collection->addFieldToFilter('store_id', (string)$storeId);
         $collection->setOrder('version_number', 'DESC');
         $collection->setPageSize($limit);
 
-        return $collection->getItems();
+        return array_filter(
+            $collection->getItems(),
+            static fn (mixed $item): bool => $item instanceof TemplateVersionInterface
+        );
     }
 
     /**
@@ -95,13 +122,13 @@ class TemplateVersionRepository implements TemplateVersionRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter('template_identifier', $identifier);
-        $collection->addFieldToFilter('store_id', $storeId);
-        $collection->addFieldToFilter('version_number', $versionNumber);
+        $collection->addFieldToFilter('store_id', (string)$storeId);
+        $collection->addFieldToFilter('version_number', (string)$versionNumber);
         $collection->setPageSize(1);
 
         $item = $collection->getFirstItem();
 
-        return $item->getVersionId() ? $item : null;
+        return $item instanceof TemplateVersionInterface && $item->getVersionId() ? $item : null;
     }
 
     /**
@@ -111,16 +138,33 @@ class TemplateVersionRepository implements TemplateVersionRepositoryInterface
     {
         $collection = $this->collectionFactory->create();
         $collection->addFieldToFilter('template_identifier', $identifier);
-        $collection->addFieldToFilter('store_id', $storeId);
+        $collection->addFieldToFilter('store_id', (string)$storeId);
         $collection->setOrder('version_number', 'DESC');
         $collection->setPageSize(1);
 
         $item = $collection->getFirstItem();
 
-        if ($item->getVersionId()) {
+        if ($item instanceof TemplateVersionInterface && $item->getVersionId()) {
             return $item->getVersionNumber() + 1;
         }
 
         return 1;
+    }
+
+    /**
+     * The version as the model the resource model stores
+     *
+     * @param TemplateVersionInterface $version
+     * @return AbstractModel
+     */
+    private function storedModel(TemplateVersionInterface $version): AbstractModel
+    {
+        if (!$version instanceof AbstractModel) {
+            throw new \InvalidArgumentException(
+                'A template version is stored as ' . AbstractModel::class . ', not as ' . $version::class . '.'
+            );
+        }
+
+        return $version;
     }
 }

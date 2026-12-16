@@ -9,18 +9,33 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
-use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterfaceFactory;
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\DraftDuplicatorInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template\DuplicateDraft;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\AnswersFailedWrites;
-use Magento\Backend\Model\Auth\Session;
-use Magento\Framework\Stdlib\DateTime\DateTime;
 use PHPUnit\Framework\TestCase;
 
+/**
+ * The copy the editor asks for is made of the override it names, in the name of the signed-in administrator
+ */
 class DuplicateDraftTest extends TestCase
 {
     use AnswersFailedWrites;
+
+    private const AUTHOR = ['id' => 7, 'name' => 'olena'];
+
+    public function testTheNamedOverrideIsCopiedByTheSignedInAdministratorAndTheCopyIsAnswered(): void
+    {
+        $duplicator = $this->createMock(DraftDuplicatorInterface::class);
+        $duplicator->expects(self::once())->method('duplicate')->with(5, self::AUTHOR)->willReturn(41);
+
+        $this->duplicate($duplicator);
+
+        self::assertSame(
+            ['success' => true, 'entity_id' => 41, 'message' => 'Draft duplicated successfully.'],
+            $this->answer
+        );
+    }
 
     /**
      * A copy the database refuses to store is reported without the database's text
@@ -29,29 +44,34 @@ class DuplicateDraftTest extends TestCase
      */
     public function testAFailedCopyIsReportedWithoutItsDatabaseText(): void
     {
-        $source = $this->createMock(TemplateOverrideInterface::class);
-        $source->method('getTemplateIdentifier')->willReturn('sales_email_order_template');
-        $repository = $this->createMock(TemplateOverrideRepositoryInterface::class);
-        $repository->method('getById')->willReturn($source);
-        $repository->method('save')->willThrowException($this->failedSave());
-        $factory = $this->generatedFactory(TemplateOverrideInterfaceFactory::class);
-        $factory->method('create')->willReturn($this->createMock(TemplateOverrideInterface::class));
-        $session = $this->getMockBuilder(Session::class)->disableOriginalConstructor()
-            ->addMethods(['getUser'])->getMock();
+        $duplicator = $this->createMock(DraftDuplicatorInterface::class);
+        $duplicator->method('duplicate')->willThrowException($this->failedSave());
 
-        (new DuplicateDraft(
-            $this->contextWith(['entity_id' => '5']),
-            $this->answeringJson(),
-            $repository,
-            $factory,
-            $session,
-            $this->wording(),
-            $this->createMock(DateTime::class)
-        ))->execute();
+        $this->duplicate($duplicator);
 
         self::assertSame(
             ['success' => false, 'message' => 'The draft could not be duplicated. See the log for details.'],
             $this->answer
         );
+    }
+
+    /**
+     * Ask for a copy of override 5, signed in as administrator 7
+     *
+     * @param DraftDuplicatorInterface $duplicator
+     * @return void
+     */
+    private function duplicate(DraftDuplicatorInterface $duplicator): void
+    {
+        $session = $this->createMock(SignedInAdministratorInterface::class);
+        $session->method('current')->willReturn(['id' => 7, 'name' => 'olena']);
+
+        (new DuplicateDraft(
+            $this->contextWith(['entity_id' => '5']),
+            $this->answeringJson(),
+            $duplicator,
+            $session,
+            $this->wording()
+        ))->execute();
     }
 }

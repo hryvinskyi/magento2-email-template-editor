@@ -11,8 +11,8 @@ namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\Version;
 
 use Hryvinskyi\EmailTemplateEditor\Api\VersionRestorerInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Version\Restore;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Test\Unit\Controller\Adminhtml\AnswersFailedWrites;
-use Magento\Backend\Model\Auth\Session;
 use PHPUnit\Framework\TestCase;
 
 class RestoreTest extends TestCase
@@ -71,8 +71,7 @@ class RestoreTest extends TestCase
      */
     private function restore(VersionRestorerInterface $restorer): void
     {
-        $session = $this->getMockBuilder(Session::class)->disableOriginalConstructor()
-            ->addMethods(['getUser'])->getMock();
+        $session = $this->createMock(SignedInAdministratorInterface::class);
 
         (new Restore(
             $this->contextWith(['version_id' => '3']),

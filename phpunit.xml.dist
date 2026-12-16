@@ -7,7 +7,7 @@
  */
 -->
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/9.5/phpunit.xsd"
+         xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/10.5/phpunit.xsd"
          colors="true"
          bootstrap="Test/Unit/bootstrap.php"
          beStrictAboutOutputDuringTests="true">
@@ -16,10 +16,10 @@
             <directory>Test/Unit</directory>
         </testsuite>
     </testsuites>
-    <coverage>
+    <source>
         <include>
             <directory suffix=".php">Model</directory>
             <directory suffix=".php">Api</directory>
         </include>
-    </coverage>
+    </source>
 </phpunit>

@@ -9,8 +9,6 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml;
 
-use Magento\Framework\Exception\CouldNotDeleteException;
-use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Exception\FileSystemException;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Exception\ValidatorException;
@@ -20,8 +18,10 @@ use Psr\Log\LoggerInterface;
 /**
  * Passes on refusals, and logs everything else behind a plain message
  *
- * A failure to save or delete is a localized exception too, but its text is the database's: it
- * tells the administrator nothing they can act on and shows them the shop's internals.
+ * A failure to save or delete is passed on like a refusal: the repository that raised it has logged
+ * it once already and worded it without the database's text. A failure of the file system names the
+ * server's directories, and a failure that is not worded for a person may carry the driver's text;
+ * both are logged here and replaced.
  */
 class FailureWording implements FailureWordingInterface
 {
@@ -60,18 +60,16 @@ class FailureWording implements FailureWordingInterface
     /**
      * Whether a worded failure is about the server rather than the request
      *
-     * A failed save or delete carries the database's own text, and a failure of the file system,
-     * a path it refused included, names the server's directories. A value a configuration field
-     * refused is not about the server, though it arrives as the same type as a refused path.
+     * A failure of the file system, a path it refused included, names the server's directories. A
+     * value a configuration field refused is not about the server, though it arrives as the same type
+     * as a refused path.
      *
      * @param LocalizedException $failure
      * @return bool
      */
     private function describesTheServer(LocalizedException $failure): bool
     {
-        return $failure instanceof CouldNotSaveException
-            || $failure instanceof CouldNotDeleteException
-            || $failure instanceof FileSystemException
+        return $failure instanceof FileSystemException
             || ($failure instanceof ValidatorException
                 && in_array($failure->getRawMessage(), self::FILE_SYSTEM_PATH_REFUSALS, true));
     }

@@ -16,8 +16,8 @@ use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateVersionRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\VersionRestorer;
 use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\MocksGeneratedFactories;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\RecordsLockedOverrideWrites;
 use Magento\Framework\Exception\LocalizedException;
-use Magento\Framework\Stdlib\DateTime\DateTime;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -26,6 +26,7 @@ use PHPUnit\Framework\TestCase;
 class VersionRestorerTest extends TestCase
 {
     use MocksGeneratedFactories;
+    use RecordsLockedOverrideWrites;
 
     private const AUTHOR = ['id' => 5, 'name' => 'Olena Admin'];
 
@@ -109,6 +110,31 @@ class VersionRestorerTest extends TestCase
     }
 
     /**
+     * The template and store view of the version are locked before their working draft is read
+     *
+     * An edit that commits while the restore waits is then part of the draft the restore reads, and
+     * the restore never picks a draft a concurrent write has already replaced.
+     *
+     * @return void
+     */
+    public function testTheWorkingDraftIsReadOnlyAfterItsTemplateAndStoreViewAreLocked(): void
+    {
+        $this->restorer($this->version('sales_email_order_template'), $this->draft(30), null)
+            ->restore(12, self::AUTHOR);
+
+        self::assertSame(
+            [
+                'begin',
+                'lock sales_email_order_template in 2',
+                'read the working draft of sales_email_order_template in 2',
+                'save',
+                'commit',
+            ],
+            $this->steps
+        );
+    }
+
+    /**
      * A version that names no template is refused, and no draft is made from it
      *
      * @return void
@@ -144,9 +170,16 @@ class VersionRestorerTest extends TestCase
         $versions->method('getById')->with(12)->willReturn($version);
 
         $overrides = $this->createMock(TemplateOverrideRepositoryInterface::class);
-        $overrides->method('getDraft')->with('sales_email_order_template', 2)->willReturn($workingDraft);
+        $overrides->method('getDraft')->willReturnCallback(
+            function (string $identifier, int $storeId) use ($workingDraft): ?TemplateOverrideInterface {
+                $this->steps[] = 'read the working draft of ' . $identifier . ' in ' . $storeId;
+
+                return $workingDraft;
+            }
+        );
         $overrides->method('save')->willReturnCallback(
             function (TemplateOverrideInterface $draft): TemplateOverrideInterface {
+                $this->steps[] = 'save';
                 $this->stored = true;
 
                 return $draft;
@@ -157,10 +190,13 @@ class VersionRestorerTest extends TestCase
         $factory->expects($newDraft === null ? self::never() : self::once())->method('create')
             ->willReturn($newDraft ?? $this->createMock(TemplateOverrideInterface::class));
 
-        $dateTime = $this->createMock(DateTime::class);
-        $dateTime->method('gmtDate')->willReturn(self::NOW);
-
-        return new VersionRestorer($versions, $overrides, $factory, $dateTime);
+        return new VersionRestorer(
+            $versions,
+            $overrides,
+            $factory,
+            $this->lastEditorStampAt(self::NOW),
+            $this->recordingScopeTransaction()
+        );
     }
 
     /**

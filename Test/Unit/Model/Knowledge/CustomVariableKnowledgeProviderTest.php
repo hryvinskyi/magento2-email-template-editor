@@ -14,6 +14,7 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\VariableKnowledgeInterface
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\CustomVariableIndex;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\CustomVariableKnowledgeProvider;
 use Hryvinskyi\EmailTemplateEditor\Model\Knowledge\DirectiveReferenceParser;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\MocksGeneratedFactories;
 use Magento\Framework\DataObject;
 use Magento\Variable\Model\ResourceModel\Variable\Collection as CustomVariableCollection;
 use Magento\Variable\Model\ResourceModel\Variable\CollectionFactory as CustomVariableCollectionFactory;
@@ -23,6 +24,8 @@ use Psr\Log\LoggerInterface;
 
 class CustomVariableKnowledgeProviderTest extends TestCase
 {
+    use MocksGeneratedFactories;
+
     private const STORE_ID = 3;
 
     /**
@@ -40,7 +43,7 @@ class CustomVariableKnowledgeProviderTest extends TestCase
      */
     protected function setUp(): void
     {
-        $this->collectionFactory = $this->createFactoryMock(CustomVariableCollectionFactory::class);
+        $this->collectionFactory = $this->generatedFactory(CustomVariableCollectionFactory::class);
         $this->referenceParser = new DirectiveReferenceParser();
     }
 
@@ -262,26 +265,5 @@ class CustomVariableKnowledgeProviderTest extends TestCase
             new CustomVariableIndex($this->collectionFactory, $this->createMock(LoggerInterface::class)),
             $this->referenceParser
         );
-    }
-
-    /**
-     * Build a mock for a factory that may only exist as a DI-generated class
-     *
-     * Such a factory is autoloadable on an installation where it has been generated and absent on
-     * one where it has not, and PHPUnit needs a different builder call for each case: onlyMethods()
-     * for the real class, addMethods() for the empty stand-in it declares in place of the missing
-     * one. Deciding here keeps the suite runnable either way.
-     *
-     * @template T of object
-     * @param class-string<T> $factoryClass
-     * @return T&MockObject
-     */
-    private function createFactoryMock(string $factoryClass): MockObject
-    {
-        $builder = $this->getMockBuilder($factoryClass)->disableOriginalConstructor();
-
-        return method_exists($factoryClass, 'create')
-            ? $builder->onlyMethods(['create'])->getMock()
-            : $builder->addMethods(['create'])->getMock();
     }
 }

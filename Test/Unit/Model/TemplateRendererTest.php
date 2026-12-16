@@ -17,7 +17,9 @@ use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\UtilityCssGeneratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Exception\RenderingFailedException;
 use Hryvinskyi\EmailTemplateEditor\Model\Css\EmailStylesheetCollector;
+use Hryvinskyi\EmailTemplateEditor\Model\Preview\MockLayoutPlaceholders;
 use Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewPlaceholder;
+use Hryvinskyi\EmailTemplateEditor\Model\Preview\PreviewThemeCss;
 use Hryvinskyi\EmailTemplateEditor\Model\Preview\SurroundingTemplatesFrame;
 use Hryvinskyi\EmailTemplateEditor\Model\Preview\TemplatePreviewFramer;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateRenderer;
@@ -137,8 +139,11 @@ class TemplateRendererTest extends TestCase
         $this->renderer = new TemplateRenderer(
             $areaResolver,
             $this->stylesheets,
-            $generator,
-            $this->createMock(ThemeRepositoryInterface::class),
+            new PreviewThemeCss(
+                $this->createMock(ThemeRepositoryInterface::class),
+                $generator,
+                $this->createMock(LoggerInterface::class)
+            ),
             $appState,
             $this->emulation,
             $templateFactory,
@@ -152,7 +157,7 @@ class TemplateRendererTest extends TestCase
                     'design/email/footer_template'
                 ),
             ]),
-            $placeholder
+            new MockLayoutPlaceholders($placeholder)
         );
     }
 
@@ -236,7 +241,7 @@ class TemplateRendererTest extends TestCase
     }
 
     /**
-     * With mock data a layout block is shown as a labelled placeholder rather than rendered
+     * A preview with invented data shows its layout blocks as placeholders instead of running them
      *
      * @return void
      */

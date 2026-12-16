@@ -12,7 +12,7 @@ namespace Hryvinskyi\EmailTemplateEditor\Model\Knowledge\Write;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\OriginInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Data\Knowledge\VariableKnowledgeInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\Knowledge\ReferenceValueWriteStrategyInterface;
-use Magento\Backend\Model\Auth\Session as AuthSession;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Validation\ValidationException;
 use Magento\Framework\Validator\ValidateException;
@@ -47,12 +47,12 @@ class CustomVariableValueWriteStrategy implements ReferenceValueWriteStrategyInt
 {
     /**
      * @param VariableFactory $variableFactory Builds the variable model the email filter also uses
-     * @param AuthSession $authSession Who is making the change, for the record of it
+     * @param SignedInAdministratorInterface $administrator Who is making the change, for the record of it
      * @param LoggerInterface $logger Where changes made from here are recorded
      */
     public function __construct(
         private readonly VariableFactory $variableFactory,
-        private readonly AuthSession $authSession,
+        private readonly SignedInAdministratorInterface $administrator,
         private readonly LoggerInterface $logger
     ) {
     }
@@ -93,8 +93,8 @@ class CustomVariableValueWriteStrategy implements ReferenceValueWriteStrategyInt
             );
         }
 
-        $storedHtml = (string)$variable->getData('html_value');
-        $storedPlain = (string)$variable->getData('plain_value');
+        $storedHtml = $this->storedText($variable, 'html_value');
+        $storedPlain = $this->storedText($variable, 'plain_value');
 
         // The same test the variable itself applies when it decides which of its two values an HTML
         // message gets, so that this refusal covers exactly the case where the plain value is what
@@ -119,7 +119,7 @@ class CustomVariableValueWriteStrategy implements ReferenceValueWriteStrategyInt
 
         $this->save($variable, $code);
 
-        $adminUser = $this->authSession->getUser();
+        $administrator = $this->administrator->current();
 
         $this->logger->info(
             sprintf(
@@ -127,7 +127,7 @@ class CustomVariableValueWriteStrategy implements ReferenceValueWriteStrategyInt
                 . 'store view %d by admin user %s.',
                 $code,
                 $storeId,
-                $adminUser === null ? 'unknown' : (string)$adminUser->getId()
+                $administrator === null ? 'unknown' : (string)$administrator['id']
             )
         );
     }
@@ -155,5 +155,19 @@ class CustomVariableValueWriteStrategy implements ReferenceValueWriteStrategyInt
                 $exception
             );
         }
+    }
+
+    /**
+     * One of the variable's stored values as text, empty when it holds none
+     *
+     * @param Variable $variable
+     * @param string $field
+     * @return string
+     */
+    private function storedText(Variable $variable, string $field): string
+    {
+        $value = $variable->getData($field);
+
+        return is_scalar($value) ? (string)$value : '';
     }
 }

@@ -13,13 +13,13 @@ use Hryvinskyi\EmailTemplateEditor\Api\TemplateDraftSaverInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\TemplateEditPublisherInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWording;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template\SaveDraft;
+use Hryvinskyi\EmailTemplateEditor\Model\Author\SignedInAdministratorInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\Schedule\PublicationWindowInterface;
 use Magento\Backend\App\Action\Context;
-use Magento\Backend\Model\Auth\Session;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
-use Magento\Framework\Exception\CouldNotSaveException;
+use Magento\Framework\DB\Adapter\LockWaitException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -174,7 +174,9 @@ class SaveDraftTest extends TestCase
     public function testAFailedSaveIsReportedWithoutItsDatabaseText(array $params, string $told): void
     {
         $this->params += $params;
-        $this->failure = new CouldNotSaveException(__('Could not save template override: SQLSTATE[HY000]'));
+        $this->failure = new LockWaitException(
+            'SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'
+        );
 
         $this->execute();
 
@@ -233,12 +235,7 @@ class SaveDraftTest extends TestCase
             }
         );
 
-        // Nobody is signed in: the session's user is served by its magic accessor.
-        $session = $this->getMockBuilder(Session::class)
-            ->disableOriginalConstructor()
-            ->onlyMethods(['__call'])
-            ->getMock();
-        $session->method('__call')->willReturn(null);
+        $session = $this->createMock(SignedInAdministratorInterface::class);
 
         $wording = new FailureWording($this->createMock(LoggerInterface::class));
 

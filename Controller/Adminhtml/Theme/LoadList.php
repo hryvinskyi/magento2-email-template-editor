@@ -9,7 +9,6 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Theme;
 
-use Hryvinskyi\EmailTemplateEditor\Api\Data\ThemeInterface;
 use Hryvinskyi\EmailTemplateEditor\Api\ThemeRepositoryInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
 use Magento\Backend\App\Action;
@@ -55,10 +54,6 @@ class LoadList extends Action implements HttpGetActionInterface
             $themes = [];
 
             foreach ($searchResults->getItems() as $theme) {
-                if (!$theme instanceof ThemeInterface) {
-                    continue;
-                }
-
                 $themes[] = [
                     'theme_id' => $theme->getThemeId(),
                     'name' => $theme->getName(),

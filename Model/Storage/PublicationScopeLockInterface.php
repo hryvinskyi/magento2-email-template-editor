@@ -10,28 +10,24 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Model\Storage;
 
 /**
- * Lets one publication at a time work on a template and store
+ * Lets one writer at a time work on a template and store
  *
- * Version numbers are counted per template and store from the versions already stored, so two
- * publications there must not count at the same time. Every publication takes this lock first,
- * inside its transaction and before it reads anything, and holds it until the transaction ends.
+ * Version numbers are counted per template and store from the versions already stored, and a write
+ * decides from the rows it reads, so two writers there must not work at the same time. Every writer
+ * takes this lock first, inside its transaction and before it reads anything, and holds it until the
+ * transaction ends.
  */
 interface PublicationScopeLockInterface
 {
     /**
-     * Lock the template and store, waiting for a publication that holds them to finish
+     * Lock each template and store, waiting for a writer that holds one of them to finish
      *
-     * @param string $templateIdentifier
-     * @param int $storeId
+     * They are locked in one order whatever order they are named in: by store id, then by template
+     * identifier. Two writers that take the same two, each naming first the one the other names second,
+     * then wait for one another instead of each holding what the other needs.
+     *
+     * @param list<array{identifier: string, storeId: int}> $scopes
      * @return void
      */
-    public function lockScope(string $templateIdentifier, int $storeId): void;
-
-    /**
-     * Lock the template and store an override belongs to; an unknown override locks nothing
-     *
-     * @param int $overrideId
-     * @return void
-     */
-    public function lockScopeOf(int $overrideId): void;
+    public function lockScopes(array $scopes): void;
 }

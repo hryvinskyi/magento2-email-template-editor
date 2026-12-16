@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Hryvinskyi\EmailTemplateEditor\Test\Integration;
 
 use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface as Override;
+use Hryvinskyi\EmailTemplateEditor\Api\TemplateEditPublisherInterface;
 use Magento\Framework\App\DeploymentConfig;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\App\ResourceConnection;
@@ -153,6 +154,42 @@ class LiveEditPublicationTest extends AbstractBackendController
     }
 
     /**
+     * An edit published for a named author is versioned and stamped under that author, whoever the session holds
+     *
+     * @magentoDbIsolation enabled
+     *
+     * @return void
+     */
+    public function testAnEditPublishedForANamedAuthorIsVersionedAndStampedUnderThatAuthor(): void
+    {
+        $liveId = $this->givenLiveEmail();
+        $publisher = $this->_objectManager->get(TemplateEditPublisherInterface::class);
+        self::assertInstanceOf(TemplateEditPublisherInterface::class, $publisher);
+
+        $published = $publisher->publishEdit(
+            self::IDENTIFIER,
+            0,
+            '<p>Written by the operator</p>',
+            [],
+            $liveId,
+            false,
+            'Operator change',
+            ['id' => 41, 'name' => 'operator']
+        );
+
+        self::assertSame([['<p>Written by the operator</p>', 'Operator change', 'operator']], $this->versions());
+        $editor = $this->connection()->fetchRow(
+            $this->connection()->select()
+                ->from(
+                    $this->table('hryvinskyi_email_template_override'),
+                    [Override::LAST_EDITED_BY_USER_ID, Override::LAST_EDITED_BY_USERNAME]
+                )
+                ->where(Override::ENTITY_ID . ' = ?', $published['entity_id'])
+        );
+        self::assertSame(['41', 'operator'], array_values((array)$editor));
+    }
+
+    /**
      * @magentoDbIsolation disabled
      *
      * @return void
@@ -176,7 +213,9 @@ class LiveEditPublicationTest extends AbstractBackendController
      * A version that cannot be written takes the live change down with it
      *
      * The version insert is made to fail for real: another transaction holds the place in the
-     * version index this one has to write into, and this connection stops waiting for it.
+     * version index this one has to write into, and this connection stops waiting for it. The
+     * administrator reads the version repository's own sentence, which names what failed and carries
+     * none of the driver's text.
      *
      * @magentoDbIsolation disabled
      *
@@ -196,7 +235,7 @@ class LiveEditPublicationTest extends AbstractBackendController
         $answer = $this->saveLiveEdit($liveId, '<p>Never versioned</p>', 'Unrecorded change');
 
         self::assertSame(
-            [false, 'The template could not be published. See the log for details.'],
+            [false, 'The email template version could not be saved. See the log for details.'],
             [$answer['success'] ?? null, $answer['message'] ?? null]
         );
         self::assertSame('<p>Live email</p>', $this->liveContent($liveId));

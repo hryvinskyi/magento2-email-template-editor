@@ -16,10 +16,13 @@ use Magento\Framework\App\ResourceConnection;
  * Locks a template and store through its override rows
  *
  * Every override of the template and store is read for update, which also locks the gap where a
- * new override of that template and store would be written. The reads are locking reads, so they
- * take no snapshot: what the publication reads after the lock is what was committed before it.
+ * new override of that template and store would be written. These locking reads take no snapshot,
+ * and nothing in the transaction may read any table without a lock before them: under REPEATABLE READ
+ * the first plain read of any table fixes what every later plain read sees, so only when the lock comes
+ * first does the writer read, after it, what was committed while it waited. A caller that wraps a
+ * writer in a transaction of its own reads nothing, from any table, before it calls the writer.
  * A template and store with no override yet can only be locked by that gap, which two
- * publications may hold at once; the second of them to write is then refused by the database as
+ * writers may hold at once; the second of them to write is then refused by the database as
  * a deadlock, rather than both going on.
  */
 class OverrideRowsScopeLock implements PublicationScopeLockInterface
@@ -36,7 +39,27 @@ class OverrideRowsScopeLock implements PublicationScopeLockInterface
     /**
      * @inheritDoc
      */
-    public function lockScope(string $templateIdentifier, int $storeId): void
+    public function lockScopes(array $scopes): void
+    {
+        usort(
+            $scopes,
+            static fn (array $one, array $other): int
+                => [$one['storeId'], $one['identifier']] <=> [$other['storeId'], $other['identifier']]
+        );
+
+        foreach ($scopes as $scope) {
+            $this->lockScope($scope['identifier'], $scope['storeId']);
+        }
+    }
+
+    /**
+     * Read every override of the template and store for update
+     *
+     * @param string $templateIdentifier
+     * @param int $storeId
+     * @return void
+     */
+    private function lockScope(string $templateIdentifier, int $storeId): void
     {
         $connection = $this->resource->getConnection();
         $connection->fetchCol(
@@ -46,29 +69,5 @@ class OverrideRowsScopeLock implements PublicationScopeLockInterface
                 ->where(Override::STORE_ID . ' = ?', $storeId)
                 ->forUpdate(true)
         );
-    }
-
-    /**
-     * @inheritDoc
-     */
-    public function lockScopeOf(int $overrideId): void
-    {
-        $connection = $this->resource->getConnection();
-        $scope = $connection->fetchRow(
-            $connection->select()
-                ->from(
-                    $this->resource->getTableName(self::TABLE),
-                    [Override::TEMPLATE_IDENTIFIER, Override::STORE_ID]
-                )
-                ->where(Override::ENTITY_ID . ' = ?', $overrideId)
-                ->forUpdate(true)
-        );
-
-        $identifier = is_array($scope) ? $scope[Override::TEMPLATE_IDENTIFIER] ?? null : null;
-        $storeId = is_array($scope) ? $scope[Override::STORE_ID] ?? null : null;
-
-        if (is_string($identifier) && is_numeric($storeId)) {
-            $this->lockScope($identifier, (int)$storeId);
-        }
     }
 }

@@ -13,11 +13,14 @@ use Hryvinskyi\EmailTemplateEditor\Api\Data\TemplateOverrideInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride\Collection;
 use Hryvinskyi\EmailTemplateEditor\Model\ResourceModel\TemplateOverride\CollectionFactory;
 use Hryvinskyi\EmailTemplateEditor\Model\ScheduleConflictDetector;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\MocksGeneratedFactories;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
 class ScheduleConflictDetectorTest extends TestCase
 {
+    use MocksGeneratedFactories;
+
     private const IDENTIFIER = 'sales_email_order_template';
     private const STORE_ID = 3;
 
@@ -40,7 +43,7 @@ class ScheduleConflictDetectorTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->collectionFactory = $this->mockFactory(CollectionFactory::class);
+        $this->collectionFactory = $this->generatedFactory(CollectionFactory::class);
         $this->detector = new ScheduleConflictDetector($this->collectionFactory);
     }
 
@@ -252,26 +255,5 @@ class ScheduleConflictDetectorTest extends TestCase
         $row->method('getDraftName')->willReturn($draftName);
 
         return $row;
-    }
-
-    /**
-     * Mock a DI-compiler-generated factory whether or not it has been generated yet
-     *
-     * The root package autoloads generated/code, so a factory that has already been compiled is a
-     * real class here and its create() must be stubbed with onlyMethods(); one that has not been
-     * compiled does not exist at all and only addMethods() can declare it. A clean recompile
-     * flips which case applies, so the branch is picked at runtime.
-     *
-     * @template T of object
-     * @param class-string<T> $factoryClass
-     * @return T&MockObject
-     */
-    private function mockFactory(string $factoryClass): MockObject
-    {
-        $builder = $this->getMockBuilder($factoryClass)->disableOriginalConstructor();
-
-        return method_exists($factoryClass, 'create')
-            ? $builder->onlyMethods(['create'])->getMock()
-            : $builder->addMethods(['create'])->getMock();
     }
 }

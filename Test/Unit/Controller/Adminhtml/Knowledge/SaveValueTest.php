@@ -28,7 +28,6 @@ use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Exception\AuthorizationException;
-use Magento\Framework\Exception\CouldNotSaveException;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Phrase;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -260,25 +259,6 @@ class SaveValueTest extends TestCase
         self::assertFalse($this->answer()['success']);
         self::assertStringNotContainsString('SQLSTATE', $this->message());
         self::assertStringNotContainsString('core_config_data', $this->message());
-    }
-
-    /**
-     * A write the database refuses is reported without the database's text
-     *
-     * @return void
-     */
-    public function testAFailedWriteIsReportedWithoutItsDatabaseText(): void
-    {
-        $this->valueWriter->method('write')->willThrowException(
-            new CouldNotSaveException(__('Could not save: SQLSTATE[HY000]: General error'))
-        );
-
-        $this->controller()->execute();
-
-        self::assertSame(
-            ['success' => false, 'message' => 'The value could not be changed. See the log for details.'],
-            $this->payload
-        );
     }
 
     /**

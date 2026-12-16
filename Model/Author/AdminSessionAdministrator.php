@@ -7,25 +7,30 @@
 
 declare(strict_types=1);
 
-namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml;
+namespace Hryvinskyi\EmailTemplateEditor\Model\Author;
 
 use Magento\Backend\Model\Auth\Session as AuthSession;
 use Magento\Framework\DataObject;
 
 /**
- * Reads the administrator making a change from the admin session
+ * Reads the administrator from the admin session
  */
-trait NamesTheSignedInAuthor
+class AdminSessionAdministrator implements SignedInAdministratorInterface
 {
     /**
-     * The administrator signed in to the session, if one is and the session names them fully
-     *
-     * @param AuthSession $session
-     * @return array{id: int, name: string}|null
+     * @param AuthSession $authSession
      */
-    private function authorIn(AuthSession $session): ?array
+    public function __construct(
+        private readonly AuthSession $authSession
+    ) {
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function current(): ?array
     {
-        $user = $session->getUser();
+        $user = $this->authSession->getUser();
 
         if (!$user instanceof DataObject) {
             return null;

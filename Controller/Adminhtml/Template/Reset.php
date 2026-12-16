@@ -9,7 +9,7 @@ declare(strict_types=1);
 
 namespace Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\Template;
 
-use Hryvinskyi\EmailTemplateEditor\Api\TemplateOverrideRepositoryInterface;
+use Hryvinskyi\EmailTemplateEditor\Api\TemplateResetInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\FailureWordingInterface;
 use Hryvinskyi\EmailTemplateEditor\Controller\Adminhtml\ReadsRequestParameters;
 use Magento\Backend\App\Action;
@@ -27,20 +27,20 @@ class Reset extends Action implements HttpPostActionInterface
     /**
      * @param Context $context
      * @param JsonFactory $resultJsonFactory
-     * @param TemplateOverrideRepositoryInterface $overrideRepository
+     * @param TemplateResetInterface $templateReset
      * @param FailureWordingInterface $failureWording
      */
     public function __construct(
         Context $context,
         private readonly JsonFactory $resultJsonFactory,
-        private readonly TemplateOverrideRepositoryInterface $overrideRepository,
+        private readonly TemplateResetInterface $templateReset,
         private readonly FailureWordingInterface $failureWording
     ) {
         parent::__construct($context);
     }
 
     /**
-     * Reset a template to Magento default by deleting published and draft overrides
+     * Reset a template in a store view to the Magento default by removing every override of it there
      *
      * @return Json
      */
@@ -50,7 +50,6 @@ class Reset extends Action implements HttpPostActionInterface
 
         try {
             $templateIdentifier = $this->stringParam('template_identifier');
-            $storeId = $this->intParam('store_id');
 
             if ($templateIdentifier === '') {
                 return $resultJson->setData([
@@ -59,15 +58,7 @@ class Reset extends Action implements HttpPostActionInterface
                 ]);
             }
 
-            $published = $this->overrideRepository->getPublished($templateIdentifier, $storeId);
-            if ($published !== null) {
-                $this->overrideRepository->delete($published);
-            }
-
-            $draft = $this->overrideRepository->getDraft($templateIdentifier, $storeId);
-            if ($draft !== null) {
-                $this->overrideRepository->delete($draft);
-            }
+            $this->templateReset->reset($templateIdentifier, $this->intParam('store_id'));
 
             return $resultJson->setData([
                 'success' => true,

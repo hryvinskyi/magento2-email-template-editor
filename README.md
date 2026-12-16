@@ -10,6 +10,9 @@ A professional, feature-rich email template editor for Magento 2 that replaces t
 - **Live Preview** — Real-time split-pane preview with desktop/mobile viewport toggle
 - **Template Sidebar with Filters** — Browse templates by module group, filter by All / Customized / Default
 - **Draft Management** — Create, rename, duplicate, delete drafts with auto-save
+- **Reset to Default** — Remove every customization of a template in the selected store view: drafts, scheduled and published versions, switched on or off. That store view then uses the All Store Views version when there is one, otherwise the template the store uses without the editor. The version history stays, so a published version can be restored as a draft. A customization saved under **Marketing** > **Communications** > **Email Templates** is not removed
+- **Safe for Teams** — Two colleagues saving, publishing, deleting or resetting the same template in the same store view are handled one after the other, so one change never mixes with another. Deleting a version that a colleague published or deleted meanwhile is refused, and the message asks you to reload the template
+- **AI Assistants** — With the separate add-on package `hryvinskyi/magento2-email-template-editor-mcp`, an assistant connected through MCP Server (Model Context Protocol, the standard AI tools use to connect to a store) can read and preview templates, and, once an administrator allows writing, save drafts kept apart from the draft you are editing. It never publishes: publishing stays in the Admin
 - **Publish with Schedule** — Publish immediately or schedule for a date range, with changes summary
 - **Schedule Timeline** — Visual progress bar with start/end dates, duration, and status (Active / Scheduled / Expired)
 - **Version History** — Full history with diff viewer, preview, and one-click restore

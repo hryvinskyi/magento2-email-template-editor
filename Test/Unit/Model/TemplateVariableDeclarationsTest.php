@@ -11,6 +11,7 @@ namespace Hryvinskyi\EmailTemplateEditor\Test\Unit\Model;
 
 use Hryvinskyi\EmailTemplateEditor\Api\PluginBypassFlagInterface;
 use Hryvinskyi\EmailTemplateEditor\Model\TemplateVariableDeclarations;
+use Hryvinskyi\EmailTemplateEditor\Test\Unit\Fixture\MocksGeneratedFactories;
 use Magento\Email\Model\Template;
 use Magento\Email\Model\TemplateFactory;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -19,6 +20,8 @@ use Psr\Log\LoggerInterface;
 
 class TemplateVariableDeclarationsTest extends TestCase
 {
+    use MocksGeneratedFactories;
+
     private const TEMPLATE_ID = 'sales_email_order_template';
 
     /**
@@ -59,7 +62,7 @@ class TemplateVariableDeclarationsTest extends TestCase
     protected function setUp(): void
     {
         $this->template = $this->createMock(Template::class);
-        $this->templateFactory = $this->createFactoryMock(TemplateFactory::class);
+        $this->templateFactory = $this->generatedFactory(TemplateFactory::class);
         $this->templateFactory->method('create')->willReturn($this->template);
 
         $this->pluginBypassFlag = $this->createMock(PluginBypassFlagInterface::class);
@@ -245,26 +248,5 @@ class TemplateVariableDeclarationsTest extends TestCase
             return $this->template;
         });
         $this->template->method('getData')->with('orig_template_variables')->willReturn($rawDeclarations);
-    }
-
-    /**
-     * Build a mock for a factory that may only exist as a DI-generated class
-     *
-     * Such a factory is autoloadable on an installation where it has been generated and absent on
-     * one where it has not, and PHPUnit needs a different builder call for each case: onlyMethods()
-     * for the real class, addMethods() for the empty stand-in it declares in place of the missing
-     * one. Deciding here keeps the suite runnable either way.
-     *
-     * @template T of object
-     * @param class-string<T> $factoryClass
-     * @return T&MockObject
-     */
-    private function createFactoryMock(string $factoryClass): MockObject
-    {
-        $builder = $this->getMockBuilder($factoryClass)->disableOriginalConstructor();
-
-        return method_exists($factoryClass, 'create')
-            ? $builder->onlyMethods(['create'])->getMock()
-            : $builder->addMethods(['create'])->getMock();
     }
 }
